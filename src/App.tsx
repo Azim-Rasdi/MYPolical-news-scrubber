@@ -985,7 +985,7 @@ export default function App() {
   const selectedBookmark = selectedItem ? findBookmark(selectedItem) : undefined;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#f9f7f3] text-[#202020] pb-16 md:pb-0">
+    <div className="min-h-screen flex flex-col bg-[#f9f7f3] text-[#202020] pb-[calc(4rem+env(safe-area-inset-bottom,0px))] md:pb-0">
       <OfflineBanner />
 
       {/* Top Bar: 3 zones (Wordmark — 4 Nav Links — 1 Primary Orange Pill CTA) */}
@@ -1726,7 +1726,7 @@ export default function App() {
         aria-label="Mobile navigation"
         className={`md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#f9f7f3]/95 backdrop-blur-md border-t border-[#202020]/12 grid ${
           HEADLINES_ONLY ? 'grid-cols-3' : 'grid-cols-4'
-        } h-16 pb-safe`}
+        } h-[calc(4rem+env(safe-area-inset-bottom,0px))] pb-safe`}
       >
         {NAV_TABS.map((tab) => {
           const Icon = tab.icon;
@@ -1752,7 +1752,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-[#202020] text-[#fcfcfc] text-xs font-semibold whitespace-nowrap max-w-[92vw] truncate border border-white/10"
+          className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom,0px))] md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-[#202020] text-[#fcfcfc] text-xs font-semibold whitespace-nowrap max-w-[92vw] truncate border border-white/10"
         >
           {toast}
         </div>

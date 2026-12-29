@@ -502,7 +502,7 @@ export const SavedView: React.FC<SavedViewProps> = ({
           labelledBy="drive-confirm-title"
           onClose={() => setConfirmAction(null)}
         >
-          <div className="w-full sm:max-w-sm bg-[#f9f7f3] rounded-t-[16px] sm:rounded-[16px] border border-[#202020]/15 p-6 pb-safe space-y-5">
+          <div className="w-full sm:max-w-sm bg-[#f9f7f3] rounded-t-[16px] sm:rounded-[16px] border border-[#202020]/15 p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] space-y-5">
             <div>
               <h3 id="drive-confirm-title" className="text-xl font-bold leading-tight text-[#202020]">
                 {confirmAction === 'save_drive'

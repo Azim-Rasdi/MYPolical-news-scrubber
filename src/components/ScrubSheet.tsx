@@ -314,7 +314,7 @@ export const ScrubSheet: React.FC<ScrubSheetProps> = ({
           )}
         </form>
 
-        <div className="px-5 sm:px-6 py-4 border-t border-[#202020]/12 bg-[#f3f0e8] pb-safe flex items-center justify-end gap-2">
+        <div className="px-5 sm:px-6 py-4 border-t border-[#202020]/12 bg-[#f3f0e8] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] flex items-center justify-end gap-2">
           <button
             type="button"
             onClick={onClose}

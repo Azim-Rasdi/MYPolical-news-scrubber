@@ -52,7 +52,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean; onHero?: boolean }>
           labelledBy="install-guide-title"
           onClose={() => setShowGuide(false)}
         >
-          <div className="w-full sm:max-w-sm bg-[#f9f7f3] rounded-t-[16px] sm:rounded-[16px] border border-[#202020]/15 p-6 pb-safe text-[#202020]">
+          <div className="w-full sm:max-w-sm bg-[#f9f7f3] rounded-t-[16px] sm:rounded-[16px] border border-[#202020]/15 p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] text-[#202020]">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2
