@@ -1,6 +1,6 @@
 // Starts the built Windows app, waits for real news, and opens a full story.
 // Usage (on Windows): node scripts/check-windows-app.mjs <path to the .exe>
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const PORT = 9222;
@@ -74,6 +74,10 @@ try {
   console.log('ok   private addresses are refused');
 } catch (err) {
   console.log(`FAIL ${err.message}`);
+  console.log(`App exit code: ${app.exitCode ?? 'still running'}`);
+  console.log('Windows:', await fetch(`http://127.0.0.1:${PORT}/json`).then((r) => r.text()).catch((e) => String(e.cause ?? e)));
+  const list = "Get-CimInstance Win32_Process | Where-Object Name -match 'pantaumy|msedgewebview2' | ForEach-Object { $_.Name + ' ' + $_.CommandLine }";
+  console.log(execFileSync('powershell', ['-NoProfile', '-Command', list], { encoding: 'utf8' }).slice(0, 6000));
   if (evaluate) console.log((await evaluate('document.body.innerText').catch(() => '')).slice(0, 2000));
   process.exitCode = 1;
 } finally {
