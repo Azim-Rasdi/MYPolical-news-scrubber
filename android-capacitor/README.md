@@ -37,7 +37,7 @@ This folder packages **PantauMY** as a native Android APK/AAB using **Capacitor*
 
 ## Backend API Note
 
-The app works without a server: it reads the news feeds directly and shows headlines, with Chinese ones translated. AI search, Hansard, deep dives and full text need a server and are hidden.
+The app works without a server: it reads the news feeds directly and shows headlines and full stories, with Chinese ones translated. AI search, Hansard and deep dives need a server and are hidden.
 
 To turn them on, set `VITE_API_BASE_URL` to your deployed PantauMY server (for example `https://your-server.example.com`) when running `npm run build`.
 

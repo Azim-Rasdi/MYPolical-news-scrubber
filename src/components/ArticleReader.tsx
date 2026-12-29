@@ -177,7 +177,7 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 
         {/* Pill Action Row — Dark CTA keeps orange stamp rare */}
         <div className="flex flex-wrap items-center gap-2 pt-1 min-w-0">
-          {safeItemUrl && !HEADLINES_ONLY && (
+          {safeItemUrl && (
             <button
               type="button"
               onClick={() => onReadFullText(item)}

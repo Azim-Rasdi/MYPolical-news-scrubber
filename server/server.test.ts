@@ -11,6 +11,7 @@ import { createPublicLookup, fetchPublic, fetchPublicFollowing, safeUrl } from '
 import { extractTopicGuess, isPoliticallyRelevant } from '../shared/relevance.ts';
 import { matchCitedUrl, resolveCitations } from './sources.ts';
 import { decodeEntities, readCapped, stripHtml } from '../shared/text.ts';
+import { ArticleError, buildArticle, extractArticle } from '../shared/article.ts';
 import { buildMilestones, deduplicateAndCluster } from '../shared/cluster.ts';
 import { RSS_FEEDS, readFeed } from '../shared/feeds.ts';
 import { createTranslator } from '../shared/translate.ts';
@@ -223,4 +224,38 @@ test('a feed becomes political stories, without undated or off-topic ones', asyn
   const merged = deduplicateAndCluster([...items, { ...items[0], url: 'https://www.a.example.com/1?utm_source=x' }]);
   assert.equal(merged.length, 1);
   assert.deepEqual(buildMilestones(merged, []), []);
+});
+
+const para = (n: number) => `<p class="x">Paragraph ${n} of the story, long enough to count as real article text.</p>`;
+const many = (count: number) => Array.from({ length: count }, (_, i) => para(i)).join('');
+
+test('the whole story is read, not a teaser or page furniture', () => {
+  const html = `<article>${para(99)}</article><article>${many(50)}<p>Follow us on Telegram for all the latest updates!</p><picture>x</picture></article><footer>${para(77)}</footer>`;
+  const { paragraphs, paywalled } = extractArticle(html);
+  assert.equal(paragraphs.length, 50);
+  assert.equal(paywalled, false);
+});
+
+test('stories drawn by JavaScript are read from the structured data', () => {
+  const body = 'The first paragraph of a story that is long enough.\\nThe second paragraph of a story that is long enough.';
+  const html = `<script type="application/ld+json">{"@graph":[{"articleBody":"${body}"}]}</script><div id="app"></div>`;
+  assert.equal(extractArticle(html).paragraphs.length, 2);
+});
+
+test('Chinese stories are translated in full, including short and very long paragraphs', async () => {
+  const long = '国会今天通过了新的财政预算案。'.repeat(100);
+  const html = `<article>${Array.from({ length: 30 }, (_, i) => `<p>首相安华今日在国会发表谈话${i}</p>`).join('')}<p>${long}</p></article>`;
+  const lengths: number[] = [];
+  const translate = createTranslator(async (text) => { lengths.push(text.length); return `T${text}`; });
+  const story = await buildArticle({ url: 'https://a.example.com/', language: 'ZH', translationTarget: 'EN' }, html, translate);
+  assert.ok(story.paragraphs.every((p) => p.startsWith('T')));
+  assert.equal(story.originalParagraphs?.slice(30).join(''), long);
+  assert.ok(Math.max(...lengths) <= 800);
+});
+
+test('subscriber-only stories show just the lead, and unreadable pages say so', async () => {
+  const request = { url: 'https://a.example.com/', language: 'EN' as const, translationTarget: 'EN' as const };
+  const locked = await buildArticle(request, `<script>{"isAccessibleForFree":false}</script><article>${many(9)}</article>`, createTranslator());
+  assert.deepEqual([locked.paywalled, locked.paragraphs.length], [true, 2]);
+  await assert.rejects(buildArticle(request, '<div></div>', createTranslator()), ArticleError);
 });

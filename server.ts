@@ -20,9 +20,10 @@ import { HourlyBudget, geminiHourlyMax, trustedProxyHops, visitorLimit } from '.
 import { fetchPublic, fetchPublicFollowing, safeUrl } from './server/netGuard.ts';
 import { extractTopicGuess, isPoliticallyRelevant } from './shared/relevance.ts';
 import { matchCitedUrl, resolveCitations } from './server/sources.ts';
+import { ArticleError, buildArticle, paywalledArticle, type ArticleRequest } from './shared/article.ts';
 import { buildMilestones, deduplicateAndCluster } from './shared/cluster.ts';
 import { FEED_ACCEPT, RSS_FEEDS, isLikelyPaywalled, readFeed } from './shared/feeds.ts';
-import { hasCjk, readCapped, stripHtml } from './shared/text.ts';
+import { hasCjk, readCapped } from './shared/text.ts';
 import { createTranslator, translateStories } from './shared/translate.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -880,24 +881,13 @@ async function createServer() {
         res.status(400).json({ error: 'A valid public article URL is required.' });
         return;
       }
-      const sourceLang: NewsLanguage =
-        body.language === 'BM' || body.language === 'ZH' || body.language === 'EN'
-          ? body.language
-          : 'EN';
-      const targetLang: TranslationTarget = body.translationTarget === 'BM' ? 'BM' : 'EN';
-      const knownPaywalled = Boolean(body.paywalled) || isLikelyPaywalled(initialUrl);
-
-      if (knownPaywalled) {
-        res.json({
-          url: initialUrl,
-          language: sourceLang,
-          paywalled: true,
-          paywallMessage:
-            'This publisher restricts full articles behind a subscription paywall. PantauMY does not bypass paywalls — use "Open on Publisher" to read with your subscription, or click "Deep Dive" for open-access corroboration.',
-          paragraphs: [],
-          wordCount: 0,
-          fetchedAt: new Date().toISOString(),
-        });
+      const request: ArticleRequest = {
+        url: initialUrl,
+        language: body.language === 'BM' || body.language === 'ZH' ? body.language : 'EN',
+        translationTarget: body.translationTarget === 'BM' ? 'BM' : 'EN',
+      };
+      if (Boolean(body.paywalled) || isLikelyPaywalled(initialUrl)) {
+        res.json(paywalledArticle(request));
         return;
       }
 
@@ -929,16 +919,7 @@ async function createServer() {
               return;
             }
             if (isLikelyPaywalled(resolved)) {
-              res.json({
-                url: resolved,
-                language: sourceLang,
-                paywalled: true,
-                paywallMessage:
-                  'This article redirects to a subscriber paywall. Open the source directly to read with your account.',
-                paragraphs: [],
-                wordCount: 0,
-                fetchedAt: new Date().toISOString(),
-              });
+              res.json(paywalledArticle({ ...request, url: resolved }));
               return;
             }
             currentUrl = resolved;
@@ -959,7 +940,7 @@ async function createServer() {
             });
             return;
           }
-          html = (await readCapped(response, 1_500_000)).text;
+          html = (await readCapped(response, 3_000_000)).text;
           break;
         } finally {
           clearTimeout(timer);
@@ -973,91 +954,12 @@ async function createServer() {
         return;
       }
 
-      // Detect paywall indicators in schema.org / page metadata
-      const lowerHtml = html.toLowerCase();
-      const htmlPaywalled =
-        /"isaccessibleforfree"\s*:\s*(?:false|"false")/i.test(html) ||
-        /class=["'][^"']*paywall-gate|data-paywall=["']true["']/i.test(html) ||
-        lowerHtml.includes('for subscribers only') && lowerHtml.includes('subscribe now');
-
-      // Prefer <article>, then <main>, else <body>
-      const cleaned = html
-        .replace(/<!--[\s\S]*?-->/g, ' ')
-        .replace(/<(script|style|noscript|svg|iframe|form|nav|header|footer|aside|figure|figcaption|button)[^>]*>[\s\S]*?<\/\1>/gi, ' ');
-
-      const articleMatch = cleaned.match(/<article[^>]*>([\s\S]*?)<\/article>/i);
-      const mainMatch = cleaned.match(/<main[^>]*>([\s\S]*?)<\/main>/i);
-      const scopeHtml = articleMatch?.[1] || mainMatch?.[1] || cleaned;
-
-      const rawParas = Array.from(scopeHtml.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi))
-        .map((m) => stripHtml(m[1]))
-        .filter((text) => {
-          if (text.length < 40) return false;
-          if (/cookie|copyright|all rights reserved|subscribe to our newsletter|follow us on|terms of service|privacy policy|read also:|baca juga:|advertisement|sponsored content|sign in to continue/i.test(text)) {
-            return false;
-          }
-          return true;
-        });
-
-      // Deduplicate identical paragraphs
-      const seen = new Set<string>();
-      const uniqueParas: string[] = [];
-      for (const p of rawParas) {
-        const key = p.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        uniqueParas.push(p);
-        if (uniqueParas.length >= 28) break;
-      }
-
-      if (htmlPaywalled) {
-        res.json({
-          url: currentUrl,
-          language: sourceLang,
-          paywalled: true,
-          paywallMessage:
-            'This page signals subscriber-only access. Showing only the public lead snippet below; click "Open on Publisher" to read the full article.',
-          paragraphs: uniqueParas.slice(0, 2),
-          wordCount: uniqueParas.slice(0, 2).join(' ').split(/\s+/).filter(Boolean).length,
-          fetchedAt: new Date().toISOString(),
-        });
-        return;
-      }
-
-      if (uniqueParas.length === 0) {
-        res.status(422).json({
-          error: 'This site loads article text dynamically via JavaScript. Click "Open Source" to read the full story directly.',
-        });
-        return;
-      }
-
-      let finalParagraphs = uniqueParas;
-      let originalParagraphs: string[] | undefined;
-      let translatedTo: TranslationTarget | undefined;
-
-      const isZhArticle = sourceLang === 'ZH' || hasCjk(uniqueParas.slice(0, 3).join(' '));
-      if (isZhArticle) {
-        originalParagraphs = uniqueParas;
-        const tl = targetLang === 'BM' ? 'ms' : 'en';
-        const translated = await Promise.all(
-          uniqueParas.slice(0, 14).map(async (p) => (await translateTextViaPublicApi(p, tl)) || p)
-        );
-        finalParagraphs = translated;
-        translatedTo = targetLang;
-      }
-
-      const wordCount = finalParagraphs.join(' ').split(/\s+/).filter(Boolean).length;
-      res.json({
-        url: currentUrl,
-        language: isZhArticle ? 'ZH' : sourceLang,
-        translatedTo,
-        paywalled: false,
-        paragraphs: finalParagraphs,
-        originalParagraphs,
-        wordCount,
-        fetchedAt: new Date().toISOString(),
-      });
+      res.json(await buildArticle({ ...request, url: currentUrl }, html, translateTextViaPublicApi));
     } catch (err) {
+      if (err instanceof ArticleError) {
+        res.status(422).json({ error: err.message });
+        return;
+      }
       const timedOut = err instanceof Error && err.name === 'AbortError';
       sendError(
         res,

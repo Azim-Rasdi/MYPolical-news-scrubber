@@ -1,22 +1,27 @@
-import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { Capacitor, CapacitorHttp, type HttpResponse } from '@capacitor/core';
+import { ArticleError, buildArticle, paywalledArticle, type ArticleRequest } from '../../shared/article.ts';
 import { buildMilestones, deduplicateAndCluster } from '../../shared/cluster.ts';
 import { resolveDateRange } from '../../shared/dates.ts';
-import { FEED_ACCEPT, RSS_FEEDS, readFeed } from '../../shared/feeds.ts';
+import { FEED_ACCEPT, RSS_FEEDS, isLikelyPaywalled, readFeed } from '../../shared/feeds.ts';
 import { createTranslator, requestTranslation, translateStories } from '../../shared/translate.ts';
-import type { ScrubResponse } from '../types';
+import type { ArticleFullTextResponse, ScrubResponse } from '../types';
 import { sanitizeHttpUrl } from './exports';
 
 export const isAndroidApp = (): boolean => Capacitor.getPlatform() === 'android';
 
 /** Android makes the request itself, because a web page may not read other sites. */
-async function download(url: string, accept: string): Promise<unknown> {
-  const res = await CapacitorHttp.get({
+async function get(url: string, accept: string): Promise<HttpResponse> {
+  return CapacitorHttp.get({
     url,
     headers: { Accept: accept, 'User-Agent': navigator.userAgent },
     responseType: 'text',
     connectTimeout: 10_000,
     readTimeout: 15_000,
   });
+}
+
+async function download(url: string, accept: string): Promise<unknown> {
+  const res = await get(url, accept);
   if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
   return res.data;
 }
@@ -54,8 +59,33 @@ async function scrub(body: Record<string, unknown>): Promise<ScrubResponse> {
   };
 }
 
+/** Downloads the publisher's page on the phone and keeps only the story text. */
+async function readArticle(body: Record<string, unknown>): Promise<ArticleFullTextResponse> {
+  const request: ArticleRequest = {
+    url: sanitizeHttpUrl(String(body.url ?? '')),
+    language: body.language === 'BM' || body.language === 'ZH' ? body.language : 'EN',
+    translationTarget: body.translationTarget === 'BM' ? 'BM' : 'EN',
+  };
+  if (!request.url) throw new ArticleError('This story has no valid link.');
+  if (body.paywalled || isLikelyPaywalled(request.url)) return paywalledArticle(request);
+
+  let res: HttpResponse;
+  try {
+    res = await get(request.url, 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8');
+  } catch {
+    throw new ArticleError('Could not load this story. Check your internet connection and try again.');
+  }
+  if (res.status < 200 || res.status >= 300) {
+    throw new ArticleError(`The publisher refused the request (HTTP ${res.status}). Use "Open Source" to read it there.`);
+  }
+  const finalUrl = sanitizeHttpUrl(res.url) || request.url;
+  if (isLikelyPaywalled(finalUrl)) return paywalledArticle({ ...request, url: finalUrl });
+  return buildArticle({ ...request, url: finalUrl }, String(res.data).slice(0, 3_000_000), translate);
+}
+
 export async function handleOnDevice(path: string, body: Record<string, unknown>): Promise<unknown> {
   if (path === '/api/scrub') return scrub(body);
+  if (path === '/api/article') return readArticle(body);
   if (path === '/api/translate') {
     return { translations: await translateStories(body.items as Array<Record<string, unknown>>, translate) };
   }
