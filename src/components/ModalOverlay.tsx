@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { useBackButton } from '../lib/backButton';
 
 interface ModalOverlayProps {
   onClose: () => void;
@@ -11,11 +12,12 @@ interface ModalOverlayProps {
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]';
 
-/** Dialog backdrop: closes on Escape or a click outside, and keeps keyboard focus inside. */
+/** Dialog backdrop: closes on Escape, the phone's back button or a click outside, and keeps keyboard focus inside. */
 export const ModalOverlay: React.FC<ModalOverlayProps> = ({ onClose, className, labelledBy, label, children }) => {
   const ref = useRef<HTMLDivElement | null>(null);
   // Only a press that starts on the backdrop closes it, not a text selection dragged out of the dialog.
   const pressedBackdropRef = useRef(false);
+  useBackButton(onClose);
 
   useEffect(() => {
     const previous = document.activeElement;
