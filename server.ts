@@ -88,29 +88,80 @@ interface FeedSourceConfig {
 }
 
 const RSS_FEEDS: FeedSourceConfig[] = [
+  // English — Open Access & Mainstream
+  {
+    name: 'Malay Mail',
+    url: 'https://www.malaymail.com/feed/rss/malaysia',
+    sourceGroup: 'en_bm_media',
+    language: 'EN',
+  },
+  {
+    name: 'Free Malaysia Today',
+    url: 'https://www.freemalaysiatoday.com/category/nation/feed/',
+    sourceGroup: 'en_bm_media',
+    language: 'EN',
+  },
+  {
+    name: 'The Vibes',
+    url: 'https://www.thevibes.com/rss',
+    sourceGroup: 'en_bm_media',
+    language: 'EN',
+  },
+  {
+    name: 'MalaysiaNow',
+    url: 'https://www.malaysianow.com/feed',
+    sourceGroup: 'en_bm_media',
+    language: 'EN',
+  },
   {
     name: 'Malaysiakini EN',
     url: 'https://www.malaysiakini.com/en/rss/news.rss',
     sourceGroup: 'en_bm_media',
     language: 'EN',
   },
+  // Bahasa Malaysia — Open Access & Mainstream
   {
-    name: 'The Star Nation',
-    url: 'https://www.thestar.com.my/rss/News/Nation/',
+    name: 'Berita Harian',
+    url: 'https://www.bharian.com.my/feed',
     sourceGroup: 'en_bm_media',
-    language: 'EN',
+    language: 'BM',
   },
   {
-    name: 'Astro Awani EN',
-    url: 'https://english.astroawani.com/rss/national/public',
+    name: 'Astro Awani BM',
+    url: 'https://www.astroawani.com/rss/national/public',
     sourceGroup: 'en_bm_media',
-    language: 'EN',
+    language: 'BM',
   },
   {
     name: 'Sinar Harian',
     url: 'https://beta.sinarharian.com.my/rssKaiFeed/212',
     sourceGroup: 'en_bm_media',
     language: 'BM',
+  },
+  {
+    name: 'FMT Bahasa',
+    url: 'https://www.freemalaysiatoday.com/category/bahasa/feed/',
+    sourceGroup: 'en_bm_media',
+    language: 'BM',
+  },
+  {
+    name: 'Utusan Malaysia',
+    url: 'https://www.utusan.com.my/feed/',
+    sourceGroup: 'en_bm_media',
+    language: 'BM',
+  },
+  {
+    name: 'Malaysiakini BM',
+    url: 'https://www.malaysiakini.com/my/rss/news.rss',
+    sourceGroup: 'en_bm_media',
+    language: 'BM',
+  },
+  // Chinese Dailies (auto-translated to EN & BM)
+  {
+    name: 'Oriental Daily ZH',
+    url: 'https://www.orientaldaily.com.my/rss/nation',
+    sourceGroup: 'chinese_media',
+    language: 'ZH',
   },
   {
     name: 'Malaysiakini ZH',
