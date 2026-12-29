@@ -1,13 +1,11 @@
 // Starts the built Windows app, waits for real news, and opens a full story.
-// Usage (on Windows): node scripts/check-windows-app.mjs <path to the .exe>
+// Runs in the Windows build, which first opens the app's debugging port (9222) on the build machine.
+// Usage: node scripts/check-windows-app.mjs <path to the .exe>
 import { execFileSync, spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const PORT = 9222;
-const app = spawn(process.argv[2], {
-  stdio: 'inherit',
-  env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` },
-});
+const app = spawn(process.argv[2], { stdio: 'inherit' });
 app.on('error', (err) => {
   console.log(`FAIL could not start the app: ${err.message}`);
   process.exit(1);
