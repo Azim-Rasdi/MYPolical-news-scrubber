@@ -2,6 +2,9 @@
   "appId": "my.pantau.app",
   "appName": "PantauMY",
   "webDir": "../dist",
+  "android": {
+    "adjustMarginsForEdgeToEdge": "auto"
+  },
   "server": {
     "androidScheme": "https"
   },
