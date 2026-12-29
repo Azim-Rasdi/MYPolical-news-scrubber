@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Download, Smartphone, WifiOff, X } from 'lucide-react';
+import { ModalOverlay } from './ModalOverlay';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWA';
 
 export const PWAInstallButton: React.FC<{ compact?: boolean; onHero?: boolean }> = ({
@@ -45,11 +46,10 @@ export const PWAInstallButton: React.FC<{ compact?: boolean; onHero?: boolean }>
       </button>
 
       {showGuide && (
-        <div
+        <ModalOverlay
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#202020]/55 backdrop-blur-[2px] p-0 sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="install-guide-title"
+          labelledBy="install-guide-title"
+          onClose={() => setShowGuide(false)}
         >
           <div className="w-full sm:max-w-sm bg-[#f9f7f3] rounded-t-[16px] sm:rounded-[16px] border border-[#202020]/15 p-6 pb-safe text-[#202020]">
             <div className="flex items-start justify-between gap-4">
@@ -96,7 +96,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean; onHero?: boolean }>
               Done
             </button>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </>
   );

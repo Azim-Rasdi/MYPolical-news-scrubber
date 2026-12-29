@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 const DB_FILENAME: &str = "pantaumy-local-db.json";
 
@@ -75,6 +77,17 @@ fn load_local_db() -> Result<Option<String>, String> {
         .map_err(|e| format!("Failed to read {}: {}", path.display(), e))
 }
 
+/// OneDrive and Google Drive briefly lock files while syncing, so retry a few times.
+fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    for _ in 0..4 {
+        if fs::rename(from, to).is_ok() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+    fs::rename(from, to)
+}
+
 #[tauri::command]
 fn save_local_db(json_content: String) -> Result<LocalDbStatus, String> {
     // Validate JSON payload before writing to cloud-synced folder
@@ -97,8 +110,10 @@ fn save_local_db(json_content: String) -> Result<LocalDbStatus, String> {
     let tmp_path = path.with_extension("json.tmp");
     fs::write(&tmp_path, formatted.as_bytes())
         .map_err(|e| format!("Failed to write temp file: {}", e))?;
-    fs::rename(&tmp_path, &path)
-        .map_err(|e| format!("Failed to replace {}: {}", path.display(), e))?;
+    if let Err(e) = replace_file(&tmp_path, &path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to replace {}: {}", path.display(), e));
+    }
 
     let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     Ok(LocalDbStatus {

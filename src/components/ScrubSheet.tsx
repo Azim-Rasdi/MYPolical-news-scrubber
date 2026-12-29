@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { Check, RefreshCw, Search, X } from 'lucide-react';
+import { ModalOverlay } from './ModalOverlay';
 import type { ChannelStatus, NewsLanguage, SourceGroup, TranslationTarget } from '../types';
 
 interface ScrubSheetProps {
-  open: boolean;
   onClose: () => void;
   isScrubbing: boolean;
   initialQuery: string;
@@ -52,7 +52,6 @@ const LANG_OPTIONS: Array<{ id: NewsLanguage; label: string }> = [
 ];
 
 export const ScrubSheet: React.FC<ScrubSheetProps> = ({
-  open,
   onClose,
   isScrubbing,
   initialQuery,
@@ -72,8 +71,6 @@ export const ScrubSheet: React.FC<ScrubSheetProps> = ({
   const [sourceGroups, setSourceGroups] = useState<SourceGroup[]>(initialGroups);
   const [languages, setLanguages] = useState<NewsLanguage[]>(initialLanguages);
   const [watchlistName, setWatchlistName] = useState('');
-
-  if (!open) return null;
 
   const toggleGroup = (g: SourceGroup) => {
     setSourceGroups((prev) =>
@@ -100,11 +97,10 @@ export const ScrubSheet: React.FC<ScrubSheetProps> = ({
   };
 
   return (
-    <div
+    <ModalOverlay
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#202020]/55 backdrop-blur-[2px] p-0 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="scrub-sheet-title"
+      labelledBy="scrub-sheet-title"
+      onClose={onClose}
     >
       <div className="w-full sm:max-w-xl max-h-[90vh] flex flex-col bg-[#f9f7f3] rounded-t-[16px] sm:rounded-[16px] border border-[#202020]/15 overflow-hidden">
         {/* Android Grab Handle */}
@@ -331,6 +327,6 @@ export const ScrubSheet: React.FC<ScrubSheetProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </ModalOverlay>
   );
 };

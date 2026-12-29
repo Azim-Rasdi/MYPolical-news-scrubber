@@ -164,7 +164,7 @@ export const ParliamentHemicycle: React.FC<ParliamentHemicycleProps> = ({
               );
             })}
 
-            {/* Seat dots */}
+            {/* Seat dots. Pointer only: the party table below offers the same choice to keyboards. */}
             {seatNodes.map((node) => {
               const isVacant = node.party.bloc === 'vacant';
               const fill = colorMode === 'bloc' ? BLOC_COLORS[node.party.bloc] : node.party.color;
@@ -184,23 +184,12 @@ export const ParliamentHemicycle: React.FC<ParliamentHemicycleProps> = ({
                   strokeWidth={isVacant ? 1.5 : 1.5}
                   strokeDasharray={isVacant ? '2.5 2' : undefined}
                   opacity={dimmed ? 0.16 : 1}
-                  className="cursor-pointer transition-opacity duration-150 focus:outline-none"
-                  tabIndex={0}
-                  role="button"
-                  aria-label={`${node.party.shortName} (${BLOC_LABELS[node.party.bloc]}): ${node.party.seats} seats`}
+                  className="cursor-pointer transition-opacity duration-150"
                   onMouseEnter={() => setHoveredSeat(node)}
                   onMouseLeave={() => setHoveredSeat(null)}
-                  onFocus={() => setHoveredSeat(node)}
-                  onBlur={() => setHoveredSeat(null)}
                   onClick={() =>
                     onSelectParty(selectedPartyId === node.party.id ? null : node.party)
                   }
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onSelectParty(selectedPartyId === node.party.id ? null : node.party);
-                    }
-                  }}
                 />
               );
             })}
@@ -276,7 +265,7 @@ export const ParliamentHemicycle: React.FC<ParliamentHemicycleProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-[#202020]">Majority &amp; Constitutional Thresholds</span>
             <span className="font-mono tabular-nums text-[#575757]">
-              Simple (218 active): {snapshot.simpleMajorityFilled} · Full house: {snapshot.simpleMajorityFull} · Two-thirds: {snapshot.twoThirdsMajority}
+              Simple ({snapshot.filledSeats} active): {snapshot.simpleMajorityFilled} · Full house: {snapshot.simpleMajorityFull} · Two-thirds: {snapshot.twoThirdsMajority}
             </span>
           </div>
 
@@ -302,13 +291,13 @@ export const ParliamentHemicycle: React.FC<ParliamentHemicycleProps> = ({
               title={`Vacant: ${snapshot.vacantSeats}`}
             />
 
-            {/* Simple majority (110 of 218 filled) marker */}
+            {/* Simple majority of filled seats */}
             <div
               className="absolute -top-1.5 -bottom-1.5 w-[2px] bg-[#202020] pointer-events-none"
               style={{ left: `${majorityFilledPct}%` }}
               aria-hidden="true"
             />
-            {/* Two-thirds (148) marker */}
+            {/* Two-thirds majority */}
             <div
               className="absolute -top-1.5 -bottom-1.5 w-[2px] border-l-2 border-dashed border-[#202020]/70 pointer-events-none"
               style={{ left: `${twoThirdsPct}%` }}
@@ -322,15 +311,15 @@ export const ParliamentHemicycle: React.FC<ParliamentHemicycleProps> = ({
               className="absolute top-0 -translate-x-1/2 font-semibold text-[#202020] whitespace-nowrap"
               style={{ left: `${majorityFilledPct}%` }}
             >
-              110 Simple
+              {snapshot.simpleMajorityFilled} Simple
             </span>
             <span
               className="absolute top-0 -translate-x-1/2 whitespace-nowrap"
               style={{ left: `${twoThirdsPct}%` }}
             >
-              148 (2/3)
+              {snapshot.twoThirdsMajority} (2/3)
             </span>
-            <span className="absolute right-0 top-0">222</span>
+            <span className="absolute right-0 top-0">{snapshot.totalSeats}</span>
           </div>
         </div>
       </div>

@@ -24,7 +24,7 @@ function buildDaySeries(start: string, end: string): string[] {
     return [end];
   }
   let guard = 0;
-  while (cur <= last && guard < 120) {
+  while (cur <= last && guard < 367) {
     days.push(cur.toISOString().slice(0, 10));
     cur.setUTCDate(cur.getUTCDate() + 1);
     guard += 1;
@@ -116,6 +116,26 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
     setDragging(null);
   };
 
+  const handleSliderKey = (handle: 'start' | 'end') => (e: React.KeyboardEvent) => {
+    const current = handle === 'start' ? startIdx : endIdx;
+    const targets: Record<string, number> = {
+      ArrowLeft: current - 1,
+      ArrowDown: current - 1,
+      ArrowRight: current + 1,
+      ArrowUp: current + 1,
+      PageDown: current - 7,
+      PageUp: current + 7,
+      Home: 0,
+      End: days.length - 1,
+    };
+    if (!(e.key in targets)) return;
+    e.preventDefault();
+    const [min, max] = handle === 'start' ? [0, endIdx] : [startIdx, days.length - 1];
+    const next = Math.min(max, Math.max(min, targets[e.key]));
+    if (handle === 'start') onBrushChange(days[next], days[endIdx]);
+    else onBrushChange(days[startIdx], days[next]);
+  };
+
   const shiftWindow = (direction: -1 | 1) => {
     const span = Math.max(1, endIdx - startIdx + 1);
     const step = Math.max(1, Math.round(span / 2));
@@ -200,6 +220,7 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
           ref={trackRef}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
           onPointerLeave={() => {
             setDragging(null);
             setHoveredDay(null);
@@ -272,6 +293,8 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
             aria-valuemin={0}
             aria-valuemax={endIdx}
             aria-valuenow={startIdx}
+            aria-valuetext={formatShortDay(days[startIdx])}
+            onKeyDown={handleSliderKey('start')}
             onPointerDown={(e) => {
               e.currentTarget.setPointerCapture(e.pointerId);
               setDragging('start');
@@ -290,6 +313,8 @@ export const TimelineScrubber: React.FC<TimelineScrubberProps> = ({
             aria-valuemin={startIdx}
             aria-valuemax={days.length - 1}
             aria-valuenow={endIdx}
+            aria-valuetext={formatShortDay(days[endIdx])}
+            onKeyDown={handleSliderKey('end')}
             onPointerDown={(e) => {
               e.currentTarget.setPointerCapture(e.pointerId);
               setDragging('end');

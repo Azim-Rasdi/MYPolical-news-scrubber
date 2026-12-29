@@ -51,6 +51,11 @@ export class HourlyBudget {
     this.roll(now);
     this.used += 1;
   }
+
+  /** Give back a call that Gemini refused. */
+  refund(): void {
+    this.used = Math.max(0, this.used - 1);
+  }
 }
 
 export function geminiHourlyMax(env: NodeJS.ProcessEnv = process.env): number {
