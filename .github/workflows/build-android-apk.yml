@@ -56,11 +56,34 @@ jobs:
           fi
           npx cap sync android
 
+      # Android installs an update over the old app only if both have the same signing key.
+      # Without this secret every build gets a new key, and the old app must be uninstalled first.
+      - name: Use the saved signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::warning::ANDROID_DEBUG_KEYSTORE_BASE64 is not set, so this app cannot be installed over an earlier one."
+            exit 0
+          fi
+          mkdir -p ~/.android
+          echo "$KEYSTORE" | base64 --decode --ignore-garbage > ~/.android/debug.keystore
+          keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey > /dev/null
+
       - name: Build Android Debug APK
         working-directory: android-capacitor/android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+
+      - name: Check that the app is signed with that key
+        working-directory: android-capacitor/android
+        run: |
+          expected=$(keytool -exportcert -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          actual=$("$apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          echo "Signing key: $actual"
+          [ -n "$actual" ] && [ "$actual" = "$expected" ]
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
