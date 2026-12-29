@@ -7,7 +7,7 @@ const MAX_PARAGRAPHS = 120;
 const MAX_PARAGRAPH_CHARS = 800;
 
 const PAGE_FURNITURE =
-  /cookie|copyright|all rights reserved|subscribe to our newsletter|follow us on|terms of service|privacy policy|read also:|baca juga:|advertisement|sponsored content|sign in to continue/i;
+  /cookie|copyright|hak cipta terpelihara|muat turun aplikasi|all rights reserved|subscribe to our newsletter|follow us on|terms of service|privacy policy|read also:|baca juga:|advertisement|sponsored content|sign in to continue/i;
 
 export interface ArticleRequest {
   url: string;

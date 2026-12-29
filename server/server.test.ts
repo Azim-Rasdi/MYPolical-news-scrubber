@@ -230,7 +230,7 @@ const para = (n: number) => `<p class="x">Paragraph ${n} of the story, long enou
 const many = (count: number) => Array.from({ length: count }, (_, i) => para(i)).join('');
 
 test('the whole story is read, not a teaser or page furniture', () => {
-  const html = `<article>${para(99)}</article><article>${many(50)}<p>Follow us on Telegram for all the latest updates!</p><picture>x</picture></article><footer>${para(77)}</footer>`;
+  const html = `<article>${para(99)}</article><article>${many(50)}<p>Follow us on Telegram for all the latest updates!</p><p>Hak cipta terpelihara © 2026 Media Contoh Sdn Bhd</p><picture>x</picture></article><footer>${para(77)}</footer>`;
   const { paragraphs, paywalled } = extractArticle(html);
   assert.equal(paragraphs.length, 50);
   assert.equal(paywalled, false);

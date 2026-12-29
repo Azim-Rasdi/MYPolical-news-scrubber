@@ -45,10 +45,10 @@ For GitHub builds, add `VITE_API_BASE_URL` under **Settings → Secrets and vari
 
 ## Installing updates without uninstalling
 
-Android only updates an app in place when both versions are signed with the same key. Save one as a GitHub Actions **secret** named `ANDROID_DEBUG_KEYSTORE_BASE64`: a debug keystore (alias `androiddebugkey`, password `android`) encoded as base64. Keep a private copy, and never commit it. Without the secret, each GitHub build gets a new key.
+Android only updates an app in place when both versions are signed with the same key. Save one as a GitHub Actions **secret** named `ANDROID_DEBUG_KEYSTORE_BASE64`: a keystore (alias `androiddebugkey`, password `android`) encoded as base64. Keep a private copy, and never commit it. Without the secret, each GitHub build gets a new key.
 
 ```bash
-keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
+keytool -genkeypair -keystore pantaumy.keystore -storepass android -keypass android \
   -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10950 -dname "CN=PantauMY"
-base64 -w0 debug.keystore
+base64 -w0 pantaumy.keystore
 ```
