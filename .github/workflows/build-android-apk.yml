@@ -3,7 +3,8 @@ name: Build Android APK
 on:
   push:
     branches: [main, master]
-    tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -73,6 +74,9 @@ jobs:
           trap 'rm -f "$key"' EXIT
           if [ -n "$KEYSTORE" ]; then
             echo "$KEYSTORE" | base64 --decode --ignore-garbage > "$key"
+          elif [ "$GITHUB_EVENT_NAME" = release ]; then
+            echo "::error::ANDROID_DEBUG_KEYSTORE_BASE64 is not set, so people could not update to this release."
+            exit 1
           else
             echo "::warning::ANDROID_DEBUG_KEYSTORE_BASE64 is not set, so this app cannot be installed over an earlier one."
             keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey \
@@ -102,3 +106,23 @@ jobs:
           name: PantauMY-Android-APK
           path: android-capacitor/android/app/build/outputs/apk/release/PantauMY.apk
           if-no-files-found: error
+
+  # When a release is published, adds the app to it. Only this job may change releases.
+  attach-to-release:
+    if: github.event_name == 'release'
+    needs: build-android
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Get the app built above
+        uses: actions/download-artifact@v4
+        with:
+          name: PantauMY-Android-APK
+          path: files
+
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" files/PantauMY.apk --clobber --repo "$GITHUB_REPOSITORY"
