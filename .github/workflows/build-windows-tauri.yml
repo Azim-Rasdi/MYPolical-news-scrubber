@@ -46,6 +46,13 @@ jobs:
       - name: Build Tauri Windows installers (MSI & NSIS EXE)
         run: npx --yes @tauri-apps/cli@2 build --bundles msi,nsis
 
+      - name: Check that the app loads news
+        run: |
+          # Lets the check look inside the app. This changes only the build machine, not the app.
+          # The environment variable for this is ignored here, because the build runs as administrator.
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v pantaumy-desktop.exe /t REG_SZ /d "--remote-debugging-port=9222" /f
+          node scripts/check-windows-app.mjs src-tauri/target/release/pantaumy-desktop.exe
+
       - name: Upload Windows installers
         uses: actions/upload-artifact@v4
         with:

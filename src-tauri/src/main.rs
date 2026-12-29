@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod net;
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -124,12 +126,25 @@ fn save_local_db(json_content: String) -> Result<LocalDbStatus, String> {
     })
 }
 
+/// Downloads a news page for the app, because a web page may not read other sites.
+#[tauri::command]
+async fn http_get(
+    client: tauri::State<'_, reqwest::Client>,
+    url: String,
+    accept: String,
+    user_agent: String,
+) -> Result<net::Page, String> {
+    net::get(&client, &url, &accept, &user_agent).await
+}
+
 fn main() {
     tauri::Builder::default()
+        .manage(net::client().expect("could not set up downloads"))
         .invoke_handler(tauri::generate_handler![
             get_db_status,
             load_local_db,
-            save_local_db
+            save_local_db,
+            http_get
         ])
         .run(tauri::generate_context!())
         .expect("error while running PantauMY desktop application");

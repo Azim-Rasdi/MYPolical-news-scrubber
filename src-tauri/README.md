@@ -6,7 +6,7 @@ This folder contains a ready-to-build Windows desktop wrapper for **PantauMY** b
 2. **Google Drive for Desktop**: `G:\My Drive\PantauMY\pantaumy-local-db.json` or `%USERPROFILE%\Google Drive\PantauMY\pantaumy-local-db.json`.
 3. **Fallback**: `%LOCALAPPDATA%\PantauMY\pantaumy-local-db.json`.
 
-> Because this web IDE runs on Linux without the Windows Rust toolchain, compile the `.exe` / `.msi` installer locally on Windows.
+> The **Build Windows Tauri App** workflow on GitHub builds the installers and checks that the app loads news. To build it yourself, follow the steps below on Windows.
 
 ## Prerequisites (Windows)
 
@@ -51,6 +51,6 @@ tauri dev
 - **Google Drive**: Use the **Save to Drive / Load from Drive** controls inside the **Saved** tab to sync `pantaumy-local-db.json` directly across Windows and Android via Google Drive API.
 - **OneDrive**: On Windows, Tauri writes directly to `%OneDrive%\PantauMY\pantaumy-local-db.json`. On Android, use **Export DB JSON** / **Import DB JSON** in the **Saved** tab to pick that same file from the OneDrive app.
 
-## Server address
+## News and the optional server
 
-The installed app has no server of its own. Set `VITE_API_BASE_URL` to your deployed PantauMY server when building, or add it as a GitHub Actions repository variable for the GitHub build. Without it the app cannot load live news.
+The installed app needs no server: it reads the news sites itself and shows headlines and full stories, with Chinese ones translated. AI search, Hansard and deep dives need a server. To turn them on, set `VITE_API_BASE_URL` to your deployed PantauMY server when building, or add it as a GitHub Actions repository variable for the GitHub build.

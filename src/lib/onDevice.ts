@@ -1,4 +1,5 @@
-import { Capacitor, CapacitorHttp, type HttpResponse } from '@capacitor/core';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { invoke } from '@tauri-apps/api/core';
 import { ArticleError, buildArticle, paywalledArticle, type ArticleRequest } from '../../shared/article.ts';
 import { buildMilestones, deduplicateAndCluster } from '../../shared/cluster.ts';
 import { resolveDateRange } from '../../shared/dates.ts';
@@ -9,8 +10,21 @@ import { sanitizeHttpUrl } from './exports';
 
 export const isAndroidApp = (): boolean => Capacitor.getPlatform() === 'android';
 
-/** Android makes the request itself, because a web page may not read other sites. */
-async function get(url: string, accept: string): Promise<HttpResponse> {
+export const isWindowsApp = (): boolean =>
+  window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost';
+
+/** Installed from a file, with the website's files packed inside. */
+export const isPackagedApp = (): boolean => isAndroidApp() || isWindowsApp();
+
+interface Page {
+  status: number;
+  url: string;
+  data: unknown;
+}
+
+/** Android or Windows makes the request itself, because a web page may not read other sites. */
+async function get(url: string, accept: string): Promise<Page> {
+  if (isWindowsApp()) return invoke<Page>('http_get', { url, accept, userAgent: navigator.userAgent });
   return CapacitorHttp.get({
     url,
     headers: { Accept: accept, 'User-Agent': navigator.userAgent },
@@ -33,7 +47,7 @@ const translate = createTranslator((text, target) =>
   })
 );
 
-/** Reads the news feeds directly on the phone. Covers headlines only: no AI search, Hansard or social posts. */
+/** Reads the news feeds directly from the app. Covers headlines only: no AI search, Hansard or social posts. */
 async function scrub(body: Record<string, unknown>): Promise<ScrubResponse> {
   const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
   const query = typeof body.query === 'string' ? body.query.trim() : '';
@@ -59,7 +73,7 @@ async function scrub(body: Record<string, unknown>): Promise<ScrubResponse> {
   };
 }
 
-/** Downloads the publisher's page on the phone and keeps only the story text. */
+/** Downloads the publisher's page and keeps only the story text. */
 async function readArticle(body: Record<string, unknown>): Promise<ArticleFullTextResponse> {
   const request: ArticleRequest = {
     url: sanitizeHttpUrl(String(body.url ?? '')),
@@ -69,7 +83,7 @@ async function readArticle(body: Record<string, unknown>): Promise<ArticleFullTe
   if (!request.url) throw new ArticleError('This story has no valid link.');
   if (body.paywalled || isLikelyPaywalled(request.url)) return paywalledArticle(request);
 
-  let res: HttpResponse;
+  let res: Page;
   try {
     res = await get(request.url, 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8');
   } catch {
