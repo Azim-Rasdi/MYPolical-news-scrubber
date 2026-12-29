@@ -1,0 +1,40 @@
+# PantauMY Android App (Capacitor Wrapper)
+
+This folder packages **PantauMY** as a native Android APK/AAB using **Capacitor** while reusing the exact same web build (`../dist`). You can also install PantauMY instantly on Android right now via Chrome's **Install App / Add to Home Screen** (PWA) without compiling anything.
+
+> Because this web IDE does not include Android Studio or the Android SDK, compile the signed `.apk` / `.aab` locally.
+
+## Prerequisites
+
+1. Node.js 20+
+2. [Android Studio](https://developer.android.com/studio) with Android SDK 34+ and JDK 17+
+
+## Build Steps
+
+1. From the **repository root**, build the web bundle:
+   ```bash
+   npm install
+   npm run build
+   ```
+
+2. From inside **`android-capacitor/`**, install Capacitor and generate the Android project:
+   ```bash
+   cd android-capacitor
+   npm install
+   npx cap add android
+   npx cap sync android
+   npx cap open android
+   ```
+
+3. In **Android Studio**:
+   - Wait for Gradle sync to finish.
+   - Connect an Android device or start an emulator and press **Run**, or use **Build → Build Bundle(s) / APK(s)** to export an `.apk` or Play Store `.aab`.
+
+## Cloud & Local Database Sync
+
+- **Google Drive**: Open the **Saved** tab, sign in with Google, and use **Save to Drive / Load from Drive** to sync `pantaumy-local-db.json` directly with Google Drive.
+- **OneDrive / Local Storage**: Use **Export DB JSON** and **Import DB JSON** in the **Saved** tab to store or open `pantaumy-local-db.json` directly via the Android OneDrive app or Files picker.
+
+## Backend API Note
+
+When running inside a standalone Android WebView (offline from `localhost`), point API calls (`/api/scrub` and `/api/summarize`) at your deployed PantauMY server URL so live RSS scraping and Gemini translation remain reachable.

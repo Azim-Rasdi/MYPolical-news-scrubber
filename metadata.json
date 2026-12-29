@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "PantauMY",
+  "description": "Neutral civic monitor combining live Malaysian political news scraping (EN, BM, Chinese dailies & Parliament Hansard) with an interactive timeline scrubber.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

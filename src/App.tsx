@@ -1,8 +1,1368 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  AlertCircle,
+  Bookmark,
+  BookmarkCheck,
+  Bookmark as SavedIcon,
+  Clock,
+  Landmark,
+  Layers,
+  Newspaper,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+} from 'lucide-react';
+import { ArticleReader } from './components/ArticleReader';
+import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
+import { SavedView } from './components/SavedView';
+import { ScrubSheet } from './components/ScrubSheet';
+import { TimelineScrubber } from './components/TimelineScrubber';
+import { TimelineSwimlane } from './components/TimelineSwimlane';
+import {
+  buildMarkdownBriefing,
+  formatDisplayDate,
+  formatSourceGroupLabel,
+  getDisplaySummary,
+  getDisplayTitle,
+  sanitizeHttpUrl,
+} from './lib/exports';
+import {
+  findDriveDatabaseFile,
+  readDriveDatabaseFile,
+  serializeLocalDatabase,
+  writeDriveDatabaseFile,
+  type DriveDbMeta,
+  type PortableDatabase,
+} from './lib/driveSync';
+import {
+  clearDriveAccessToken,
+  fetchUserBookmarks,
+  fetchUserSnapshots,
+  fetchUserWatchlists,
+  getDriveAccessToken,
+  removeUserBookmark,
+  removeUserSnapshot,
+  removeUserWatchlist,
+  saveUserBookmark,
+  saveUserSnapshot,
+  saveUserWatchlist,
+  signInWithGoogle,
+  signOutUser,
+  subscribeToAuth,
+  testFirestoreConnection,
+  touchWatchlistRun,
+  updateUserBookmarkNote,
+} from './lib/firebase';
+import type {
+  AppTab,
+  BookmarkRecord,
+  ChannelStatus,
+  DatePreset,
+  DeepDiveAnalysis,
+  NewsItem,
+  NewsLanguage,
+  ScrubResponse,
+  SnapshotRecord,
+  SourceGroup,
+  TimelineMilestone,
+  TranslationTarget,
+  WatchlistRecord,
+} from './types';
+
+const CACHE_KEY = 'pantaumy_scrub_cache_v1';
+const LOCAL_BOOKMARKS_KEY = 'pantaumy_bookmarks_v1';
+const LOCAL_WATCHLISTS_KEY = 'pantaumy_watchlists_v1';
+const LOCAL_SNAPSHOTS_KEY = 'pantaumy_snapshots_v1';
+const LOCAL_ZH_TARGET_KEY = 'pantaumy_zh_target_v1';
+
+function daysAgoIso(days: number): string {
+  return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function readLocalJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+const NAV_TABS: Array<{ id: AppTab; label: string; icon: React.FC<{ className?: string }> }> = [
+  { id: 'feed', label: 'Feed', icon: Newspaper },
+  { id: 'timeline', label: 'Timeline', icon: Clock },
+  { id: 'hansard', label: 'Hansard', icon: Landmark },
+  { id: 'saved', label: 'Saved', icon: SavedIcon },
+];
+
+const SOURCE_TOGGLES: Array<{ id: SourceGroup; label: string; dot: string }> = [
+  { id: 'en_bm_media', label: 'EN & BM Media', dot: 'bg-[#202020]' },
+  { id: 'chinese_media', label: 'Chinese Dailies', dot: 'bg-[#2b9a66]' },
+  { id: 'hansard_official', label: 'Hansard & Official', dot: 'bg-[#ea2804]' },
+  { id: 'social_unverified', label: 'Social (Unverified)', dot: 'bg-[#8d6e48]' },
+];
 
 export default function App() {
-  return <div></div>;
+  const [activeTab, setActiveTab] = useState<AppTab>('feed');
+
+  // News & Timeline state
+  const [items, setItems] = useState<NewsItem[]>([]);
+  const [milestones, setMilestones] = useState<TimelineMilestone[]>([]);
+  const [channelStatuses, setChannelStatuses] = useState<ChannelStatus[]>([]);
+  const [scrapedAt, setScrapedAt] = useState<string | null>(null);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [scrubError, setScrubError] = useState<string | null>(null);
+
+  // Date scrubber state
+  const [preset, setPreset] = useState<DatePreset>('30d');
+  const [windowStart, setWindowStart] = useState<string>(() => daysAgoIso(30));
+  const [windowEnd, setWindowEnd] = useState<string>(() => todayIso());
+  const [brushStart, setBrushStart] = useState<string>(() => daysAgoIso(30));
+  const [brushEnd, setBrushEnd] = useState<string>(() => todayIso());
+
+  // Filter state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeGroups, setActiveGroups] = useState<SourceGroup[]>([
+    'en_bm_media',
+    'chinese_media',
+    'hansard_official',
+    'social_unverified',
+  ]);
+  const [activeLanguages, setActiveLanguages] = useState<NewsLanguage[]>(['EN', 'BM', 'ZH']);
+  const [zhTarget, setZhTarget] = useState<TranslationTarget>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_ZH_TARGET_KEY);
+      return saved === 'BM' ? 'BM' : 'EN';
+    } catch {
+      return 'EN';
+    }
+  });
+  const [topicFilter, setTopicFilter] = useState<string>('all');
+  const [lastScrubQuery, setLastScrubQuery] = useState('');
+
+  const handleZhTargetChange = useCallback((next: TranslationTarget) => {
+    setZhTarget(next);
+    try {
+      localStorage.setItem(LOCAL_ZH_TARGET_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // Reader & Deep Dive state
+  const [selectedItem, setSelectedItem] = useState<NewsItem | null>(null);
+  const [mobileReaderOpen, setMobileReaderOpen] = useState(false);
+  const [scrubSheetOpen, setScrubSheetOpen] = useState(false);
+  const [deepDiveMap, setDeepDiveMap] = useState<Record<string, DeepDiveAnalysis>>({});
+  const [deepDiveLoadingId, setDeepDiveLoadingId] = useState<string | null>(null);
+  const [deepDiveError, setDeepDiveError] = useState<string | null>(null);
+
+  // Auth & persistence state
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [driveConnected, setDriveConnected] = useState(false);
+  const [driveMeta, setDriveMeta] = useState<DriveDbMeta | null>(null);
+  const [isDriveBusy, setIsDriveBusy] = useState(false);
+  const [bookmarks, setBookmarks] = useState<BookmarkRecord[]>(() =>
+    readLocalJson<BookmarkRecord[]>(LOCAL_BOOKMARKS_KEY, [])
+  );
+  const [watchlists, setWatchlists] = useState<WatchlistRecord[]>(() =>
+    readLocalJson<WatchlistRecord[]>(LOCAL_WATCHLISTS_KEY, [])
+  );
+  const [snapshots, setSnapshots] = useState<SnapshotRecord[]>(() =>
+    readLocalJson<SnapshotRecord[]>(LOCAL_SNAPSHOTS_KEY, [])
+  );
+
+  // Toast feedback
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const didBootRef = useRef(false);
+  const portableOverrideRef = useRef(false);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  // Run scrub against Express API
+  const runScrub = useCallback(
+    async (opts: {
+      query: string;
+      dateStart: string;
+      dateEnd: string;
+      sourceGroups: SourceGroup[];
+      languages: NewsLanguage[];
+      silentClose?: boolean;
+    }) => {
+      setIsScrubbing(true);
+      setScrubError(null);
+      try {
+        const res = await fetch('/api/scrub', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query: opts.query,
+            dateStart: opts.dateStart,
+            dateEnd: opts.dateEnd,
+            sourceGroups: opts.sourceGroups,
+            languages: opts.languages,
+          }),
+        });
+        if (!res.ok) {
+          const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errPayload.error || `Request failed (${res.status})`);
+        }
+        const data = (await res.json()) as ScrubResponse;
+        setItems(data.items);
+        setMilestones(data.milestones);
+        setChannelStatuses(data.channelStatuses);
+        setScrapedAt(data.scrapedAt);
+        setLastScrubQuery(opts.query);
+        setWindowStart(data.dateStart);
+        setWindowEnd(data.dateEnd);
+        setBrushStart(data.dateStart);
+        setBrushEnd(data.dateEnd);
+        setActiveGroups(opts.sourceGroups);
+        setActiveLanguages(opts.languages);
+        if (data.items.length > 0) {
+          setSelectedItem((prev) =>
+            prev && data.items.some((i) => i.id === prev.id) ? prev : data.items[0]
+          );
+        }
+        try {
+          localStorage.setItem(CACHE_KEY, JSON.stringify(data));
+        } catch {
+          // Ignore storage quota errors
+        }
+        if (!opts.silentClose) {
+          setScrubSheetOpen(false);
+        }
+        showToast(`Loaded ${data.items.length} Malaysian political stories.`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to fetch news feeds right now.';
+        setScrubError(message);
+        showToast('Scrub encountered an issue — check notices.');
+      } finally {
+        setIsScrubbing(false);
+      }
+    },
+    [showToast]
+  );
+
+  // Boot: restore cached scrub & check Firestore connection
+  useEffect(() => {
+    if (didBootRef.current) return;
+    didBootRef.current = true;
+
+    void testFirestoreConnection();
+
+    const cached = readLocalJson<ScrubResponse | null>(CACHE_KEY, null);
+    if (cached && Array.isArray(cached.items) && cached.items.length > 0) {
+      setItems(cached.items);
+      setMilestones(cached.milestones ?? []);
+      setChannelStatuses(cached.channelStatuses ?? []);
+      setScrapedAt(cached.scrapedAt ?? null);
+      setWindowStart(cached.dateStart || daysAgoIso(30));
+      setWindowEnd(cached.dateEnd || todayIso());
+      setBrushStart(cached.dateStart || daysAgoIso(30));
+      setBrushEnd(cached.dateEnd || todayIso());
+      setSelectedItem(cached.items[0]);
+    } else {
+      void runScrub({
+        query: '',
+        dateStart: daysAgoIso(30),
+        dateEnd: todayIso(),
+        sourceGroups: ['en_bm_media', 'chinese_media', 'hansard_official', 'social_unverified'],
+        languages: ['EN', 'BM', 'ZH'],
+        silentClose: true,
+      });
+    }
+  }, [runScrub]);
+
+  // Auth listener & Firestore hydration
+  useEffect(() => {
+    const unsubscribe = subscribeToAuth((nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setDriveConnected(false);
+      setDriveMeta(null);
+      setBookmarks(readLocalJson<BookmarkRecord[]>(LOCAL_BOOKMARKS_KEY, []));
+      setWatchlists(readLocalJson<WatchlistRecord[]>(LOCAL_WATCHLISTS_KEY, []));
+      setSnapshots(readLocalJson<SnapshotRecord[]>(LOCAL_SNAPSHOTS_KEY, []));
+      return;
+    }
+    if (portableOverrideRef.current) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const [bm, wl, sn] = await Promise.all([
+          fetchUserBookmarks(user.uid),
+          fetchUserWatchlists(user.uid),
+          fetchUserSnapshots(user.uid),
+        ]);
+        if (!cancelled) {
+          setBookmarks(bm);
+          setWatchlists(wl);
+          setSnapshots(sn);
+        }
+      } catch (err) {
+        console.error('Failed to load cloud archive:', err);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
+
+  // Derived filters & topic options
+  const availableTopics = useMemo(() => {
+    const set = new Set<string>();
+    items.forEach((it) => it.topics.forEach((t) => set.add(t)));
+    return Array.from(set).sort();
+  }, [items]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return items.filter((item) => {
+      if (activeTab === 'hansard' && item.sourceGroup !== 'hansard_official') return false;
+      if (activeTab !== 'hansard' && !activeGroups.includes(item.sourceGroup)) return false;
+      if (!activeLanguages.includes(item.language)) return false;
+      if (topicFilter !== 'all' && !item.topics.includes(topicFilter)) return false;
+
+      const day = item.publishedAt.slice(0, 10);
+      if (day < brushStart || day > brushEnd) return false;
+
+      if (q) {
+        const hay = `${item.titleEn} ${item.titleBm ?? ''} ${item.titleOriginal} ${item.summary} ${item.summaryBm ?? ''} ${item.outlet} ${item.entities.join(' ')} ${item.topics.join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [items, activeTab, activeGroups, activeLanguages, topicFilter, brushStart, brushEnd, searchQuery]);
+
+  const relatedItems = useMemo(() => {
+    if (!selectedItem?.relatedGroupId) return [];
+    return items.filter(
+      (it) => it.id !== selectedItem.id && it.relatedGroupId === selectedItem.relatedGroupId
+    );
+  }, [items, selectedItem]);
+
+  const bookmarkByNewsId = useMemo(() => {
+    const map = new Map<string, BookmarkRecord>();
+    bookmarks.forEach((b) => map.set(b.newsId, b));
+    return map;
+  }, [bookmarks]);
+
+  const failedChannels = useMemo(() => channelStatuses.filter((c) => !c.ok), [channelStatuses]);
+
+  // Timeline handlers
+  const handlePresetChange = (nextPreset: DatePreset) => {
+    setPreset(nextPreset);
+    const end = todayIso();
+    const spanDays = nextPreset === '24h' ? 1 : nextPreset === '7d' ? 7 : nextPreset === '30d' ? 30 : 90;
+    const start = daysAgoIso(spanDays);
+    setWindowStart(start);
+    setWindowEnd(end);
+    setBrushStart(start);
+    setBrushEnd(end);
+  };
+
+  const handleBrushChange = (start: string, end: string) => {
+    setPreset('custom');
+    setBrushStart(start);
+    setBrushEnd(end);
+  };
+
+  const handleSnapToDate = (date: string) => {
+    setPreset('custom');
+    setBrushStart(date);
+    setBrushEnd(date);
+    const match = items.find((i) => i.publishedAt.slice(0, 10) === date);
+    if (match) setSelectedItem(match);
+  };
+
+  const toggleGroup = (g: SourceGroup) => {
+    setActiveGroups((prev) =>
+      prev.includes(g) ? (prev.length > 1 ? prev.filter((x) => x !== g) : prev) : [...prev, g]
+    );
+  };
+
+  const toggleLang = (l: NewsLanguage) => {
+    setActiveLanguages((prev) =>
+      prev.includes(l) ? (prev.length > 1 ? prev.filter((x) => x !== l) : prev) : [...prev, l]
+    );
+  };
+
+  const handleSelectItem = (item: NewsItem) => {
+    setSelectedItem(item);
+    setDeepDiveError(null);
+    if (window.innerWidth < 1024) {
+      setMobileReaderOpen(true);
+    }
+  };
+
+  // Deep Dive handler
+  const handleRunDeepDive = async (item: NewsItem) => {
+    const cacheKey = `${item.id}_${item.language === 'ZH' ? zhTarget : item.language}`;
+    if (deepDiveMap[cacheKey]) return;
+    setDeepDiveLoadingId(item.id);
+    setDeepDiveError(null);
+    try {
+      const res = await fetch('/api/summarize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: item.url,
+          title: getDisplayTitle(item, zhTarget),
+          summary: getDisplaySummary(item, zhTarget),
+          language: item.language,
+          translationTarget: zhTarget,
+          paywalled: Boolean(item.paywalled),
+        }),
+      });
+      if (!res.ok) {
+        const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errPayload.error || `Deep dive failed (${res.status})`);
+      }
+      const data = (await res.json()) as DeepDiveAnalysis;
+      setDeepDiveMap((prev) => ({ ...prev, [cacheKey]: data }));
+    } catch (err) {
+      setDeepDiveError(err instanceof Error ? err.message : 'Unable to analyze this article.');
+    } finally {
+      setDeepDiveLoadingId(null);
+    }
+  };
+
+  // Bookmark / Watchlist / Snapshot CRUD (Firestore if signed in, localStorage otherwise)
+  const handleToggleBookmark = async (item: NewsItem) => {
+    try {
+      const existing = bookmarkByNewsId.get(item.id);
+      if (existing) {
+        if (user) {
+          await removeUserBookmark(user.uid, existing.id);
+        }
+        const next = bookmarks.filter((b) => b.id !== existing.id);
+        setBookmarks(next);
+        if (!user) localStorage.setItem(LOCAL_BOOKMARKS_KEY, JSON.stringify(next));
+        showToast('Removed from saved stories.');
+        return;
+      }
+
+      if (user) {
+        const saved = await saveUserBookmark(user.uid, {
+          ...item,
+          titleEn: getDisplayTitle(item, zhTarget),
+          summary: getDisplaySummary(item, zhTarget),
+        });
+        setBookmarks((prev) => [saved, ...prev]);
+      } else {
+        const now = Date.now();
+        const local: BookmarkRecord = {
+          id: item.id,
+          ownerId: 'local',
+          newsId: item.id,
+          titleOriginal: item.titleOriginal,
+          titleEn: getDisplayTitle(item, zhTarget),
+          summary: getDisplaySummary(item, zhTarget),
+          outlet: item.outlet,
+          sourceGroup: item.sourceGroup,
+          language: item.language,
+          publishedAt: item.publishedAt,
+          url: sanitizeHttpUrl(item.url),
+          topics: item.topics,
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+        const next = [local, ...bookmarks];
+        setBookmarks(next);
+        localStorage.setItem(LOCAL_BOOKMARKS_KEY, JSON.stringify(next));
+      }
+      showToast(user ? 'Saved to cloud archive.' : 'Saved locally in this browser.');
+    } catch {
+      showToast('Unable to update saved story — check your connection or sign-in.');
+    }
+  };
+
+  const handleSaveNote = async (item: NewsItem, note: string) => {
+    const existing = bookmarkByNewsId.get(item.id);
+    if (!existing) return;
+    try {
+      if (user) {
+        await updateUserBookmarkNote(user.uid, existing.id, note);
+      }
+      const next = bookmarks.map((b) =>
+        b.id === existing.id ? { ...b, note: note.trim(), updatedAtMs: Date.now() } : b
+      );
+      setBookmarks(next);
+      if (!user) localStorage.setItem(LOCAL_BOOKMARKS_KEY, JSON.stringify(next));
+      showToast('Research note saved.');
+    } catch {
+      showToast('Unable to save note — check your connection.');
+    }
+  };
+
+  const handleDeleteBookmark = async (id: string) => {
+    try {
+      if (user) await removeUserBookmark(user.uid, id);
+      const next = bookmarks.filter((b) => b.id !== id);
+      setBookmarks(next);
+      if (!user) localStorage.setItem(LOCAL_BOOKMARKS_KEY, JSON.stringify(next));
+      showToast('Removed saved story.');
+    } catch {
+      showToast('Unable to remove saved story — check your connection.');
+    }
+  };
+
+  const handleCreateWatchlist = async (wl: {
+    name: string;
+    query: string;
+    sourceGroups: SourceGroup[];
+    languages: NewsLanguage[];
+  }) => {
+    try {
+      if (user) {
+        const saved = await saveUserWatchlist(user.uid, wl);
+        setWatchlists((prev) => [saved, ...prev]);
+      } else {
+        const now = Date.now();
+        const local: WatchlistRecord = {
+          id: `wl_${now}`,
+          ownerId: 'local',
+          ...wl,
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+        const next = [local, ...watchlists];
+        setWatchlists(next);
+        localStorage.setItem(LOCAL_WATCHLISTS_KEY, JSON.stringify(next));
+      }
+      showToast(`Watchlist "${wl.name}" saved.`);
+    } catch {
+      showToast('Unable to save watchlist — check your connection.');
+    }
+  };
+
+  const handleRunWatchlist = async (wl: WatchlistRecord) => {
+    setActiveTab('feed');
+    await runScrub({
+      query: wl.query,
+      dateStart: windowStart,
+      dateEnd: windowEnd,
+      sourceGroups: wl.sourceGroups,
+      languages: wl.languages,
+    });
+    if (user) {
+      try {
+        const stamp = await touchWatchlistRun(user.uid, wl.id);
+        setWatchlists((prev) => prev.map((w) => (w.id === wl.id ? { ...w, lastRunAt: stamp } : w)));
+      } catch {
+        // Non-blocking timestamp update
+      }
+    }
+  };
+
+  const handleDeleteWatchlist = async (id: string) => {
+    try {
+      if (user) await removeUserWatchlist(user.uid, id);
+      const next = watchlists.filter((w) => w.id !== id);
+      setWatchlists(next);
+      if (!user) localStorage.setItem(LOCAL_WATCHLISTS_KEY, JSON.stringify(next));
+    } catch {
+      showToast('Unable to delete watchlist — check your connection.');
+    }
+  };
+
+  const handleSaveSnapshot = async (title: string) => {
+    const md = buildMarkdownBriefing(title, brushStart, brushEnd, filteredItems, zhTarget);
+    try {
+      if (user) {
+        const saved = await saveUserSnapshot(user.uid, {
+          title,
+          dateRangeStart: brushStart,
+          dateRangeEnd: brushEnd,
+          itemCount: filteredItems.length,
+          summaryMarkdown: md,
+        });
+        setSnapshots((prev) => [saved, ...prev]);
+      } else {
+        const local: SnapshotRecord = {
+          id: `sn_${Date.now()}`,
+          ownerId: 'local',
+          title,
+          dateRangeStart: brushStart,
+          dateRangeEnd: brushEnd,
+          itemCount: filteredItems.length,
+          summaryMarkdown: md,
+          createdAtMs: Date.now(),
+        };
+        const next = [local, ...snapshots];
+        setSnapshots(next);
+        localStorage.setItem(LOCAL_SNAPSHOTS_KEY, JSON.stringify(next));
+      }
+      showToast(`Snapshot "${title}" saved.`);
+    } catch {
+      showToast('Unable to save snapshot — check your connection.');
+    }
+  };
+
+  const handleDeleteSnapshot = async (id: string) => {
+    try {
+      if (user) await removeUserSnapshot(user.uid, id);
+      const next = snapshots.filter((s) => s.id !== id);
+      setSnapshots(next);
+      if (!user) localStorage.setItem(LOCAL_SNAPSHOTS_KEY, JSON.stringify(next));
+    } catch {
+      showToast('Unable to delete snapshot — check your connection.');
+    }
+  };
+
+  const persistPortableRecords = useCallback((dbData: PortableDatabase) => {
+    portableOverrideRef.current = true;
+    setBookmarks(dbData.bookmarks);
+    setWatchlists(dbData.watchlists);
+    setSnapshots(dbData.snapshots);
+    try {
+      localStorage.setItem(LOCAL_BOOKMARKS_KEY, JSON.stringify(dbData.bookmarks));
+      localStorage.setItem(LOCAL_WATCHLISTS_KEY, JSON.stringify(dbData.watchlists));
+      localStorage.setItem(LOCAL_SNAPSHOTS_KEY, JSON.stringify(dbData.snapshots));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const handleDriveUnauthorized = useCallback(() => {
+    clearDriveAccessToken();
+    setDriveConnected(false);
+    setDriveMeta(null);
+    showToast('Google Drive session expired — reconnect Drive to continue.');
+  }, [showToast]);
+
+  const handleSignIn = async () => {
+    try {
+      await signInWithGoogle();
+      const token = getDriveAccessToken();
+      if (token) {
+        setDriveConnected(true);
+        try {
+          const existing = await findDriveDatabaseFile(token);
+          setDriveMeta(existing);
+        } catch (err) {
+          if (err instanceof Error && err.message === 'DRIVE_UNAUTHORIZED') {
+            handleDriveUnauthorized();
+            return;
+          }
+        }
+        showToast('Signed in — Google Drive & cloud archive connected.');
+      } else {
+        setDriveConnected(false);
+        showToast('Signed in — cloud archive connected.');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Sign-in cancelled.');
+    }
+  };
+
+  const handleSignOut = async () => {
+    portableOverrideRef.current = false;
+    setDriveConnected(false);
+    setDriveMeta(null);
+    await signOutUser();
+    showToast('Signed out.');
+  };
+
+  const handleSaveToDrive = async () => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConnected(false);
+      showToast('Reconnect Google Drive first to save your database.');
+      return;
+    }
+    setIsDriveBusy(true);
+    try {
+      const payload = serializeLocalDatabase({ bookmarks, watchlists, snapshots });
+      const targetId = driveMeta?.fileId ?? (await findDriveDatabaseFile(token))?.fileId ?? null;
+      const savedMeta = await writeDriveDatabaseFile(token, payload, targetId);
+      setDriveMeta(savedMeta);
+      showToast('Saved pantaumy-local-db.json to Google Drive.');
+    } catch (err) {
+      if (err instanceof Error && err.message === 'DRIVE_UNAUTHORIZED') {
+        handleDriveUnauthorized();
+      } else {
+        showToast(err instanceof Error ? err.message : 'Failed to save database to Google Drive.');
+      }
+    } finally {
+      setIsDriveBusy(false);
+    }
+  };
+
+  const handleLoadFromDrive = async () => {
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConnected(false);
+      showToast('Reconnect Google Drive first to load your database.');
+      return;
+    }
+    setIsDriveBusy(true);
+    try {
+      const meta = driveMeta ?? (await findDriveDatabaseFile(token));
+      if (!meta) {
+        showToast('No pantaumy-local-db.json found in Google Drive yet.');
+        return;
+      }
+      setDriveMeta(meta);
+      const dbData = await readDriveDatabaseFile(token, meta.fileId);
+      persistPortableRecords(dbData);
+      showToast(
+        `Loaded ${dbData.bookmarks.length} stories, ${dbData.watchlists.length} watchlists, ${dbData.snapshots.length} snapshots from Drive.`
+      );
+    } catch (err) {
+      if (err instanceof Error && err.message === 'DRIVE_UNAUTHORIZED') {
+        handleDriveUnauthorized();
+      } else {
+        showToast(err instanceof Error ? err.message : 'Failed to load database from Google Drive.');
+      }
+    } finally {
+      setIsDriveBusy(false);
+    }
+  };
+
+  const handleImportDatabase = (dbData: PortableDatabase) => {
+    persistPortableRecords(dbData);
+    showToast(
+      `Imported ${dbData.bookmarks.length} stories, ${dbData.watchlists.length} watchlists, ${dbData.snapshots.length} snapshots.`
+    );
+  };
+
+  const selectedBookmark = selectedItem ? bookmarkByNewsId.get(selectedItem.id) : undefined;
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#f9f7f3] text-[#202020] pb-16 md:pb-0">
+      <OfflineBanner />
+
+      {/* Top Bar: 3 zones (Wordmark — 4 Nav Links — 1 Primary Orange Pill CTA) */}
+      <header className="sticky top-0 z-30 bg-[#f9f7f3]/95 backdrop-blur-md border-b border-[#202020]/12 pt-safe">
+        <div className="max-w-[1280px] mx-auto h-[60px] px-4 sm:px-6 flex items-center justify-between gap-8">
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveTab('feed');
+            }}
+            className="text-xl font-bold tracking-[-0.03em] text-[#202020] whitespace-nowrap shrink-0"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            PantauMY
+          </a>
+
+          <nav
+            aria-label="Primary navigation"
+            className="hidden md:flex items-center gap-7 text-sm font-semibold"
+          >
+            {NAV_TABS.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`py-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
+                    active
+                      ? 'border-[#ea2804] text-[#202020]'
+                      : 'border-transparent text-[#575757] hover:text-[#202020]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <button
+            type="button"
+            onClick={() => setScrubSheetOpen(true)}
+            className="inline-flex items-center justify-center gap-2 h-[40px] px-5 rounded-full bg-[#ea2804] text-white text-sm font-semibold hover:bg-[#c01f00] active:bg-[#c01f00] transition-colors whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isScrubbing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>Run Scrub</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Hero Band (Full-bleed orange mesh on Feed; cream display opener on secondary tabs) */}
+      {activeTab === 'feed' ? (
+        <section className="hero-mesh w-full text-white">
+          <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-8 sm:py-12 flex flex-col md:flex-row md:items-end md:justify-between gap-6">
+            <div className="max-w-3xl">
+              <h1 className="text-[clamp(2.5rem,6vw,4.5rem)] font-bold leading-[1.0] tracking-[-0.03em] text-white">
+                Track Malaysia&apos;s political pulse.
+              </h1>
+              <p className="mt-3 text-base sm:text-lg text-white/90 max-w-2xl leading-relaxed">
+                English &amp; BM media as published, Chinese dailies translated to {zhTarget === 'BM' ? 'Bahasa Malaysia' : 'English'}, Parliament Hansard, and tagged social context.
+              </p>
+              {scrapedAt && (
+                <p className="mt-2 text-xs font-mono tabular-nums text-white/80">
+                  Last scrubbed {formatDisplayDate(scrapedAt)} · {items.length} loaded stories
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <PWAInstallButton compact onHero />
+            </div>
+          </div>
+        </section>
+      ) : (
+        <section className="w-full border-b border-[#202020]/10 bg-[#f9f7f3]">
+          <div className="max-w-[1280px] mx-auto px-4 sm:px-6 pt-8 pb-6 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+            <div>
+              <h1 className="text-[clamp(2rem,5vw,3.5rem)] font-bold leading-[1.0] tracking-[-0.03em] text-[#202020]">
+                {activeTab === 'timeline' && 'Event Timeline'}
+                {activeTab === 'hansard' && 'Parliament Hansard'}
+                {activeTab === 'saved' && 'Saved Archive'}
+              </h1>
+              <p className="mt-2 text-sm sm:text-base text-[#575757]">
+                {activeTab === 'timeline' && 'Chronological view across dailies, Parliament sittings, and tagged public signals.'}
+                {activeTab === 'hansard' && 'Official Dewan Rakyat / Dewan Negara records, PMO releases, and ministry statements.'}
+                {activeTab === 'saved' && 'Bookmarks, watchlists, snapshots, Google Drive sync, and portable OneDrive database files.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <PWAInstallButton compact />
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Main Content Container on Warm Cream Canvas */}
+      <main id="top" className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {/* Inline Error / Partial Feed Notices */}
+        {scrubError && (
+          <div className="rounded-[10px] bg-[#202020] text-[#fcfcfc] px-4 py-3 flex items-start gap-2.5 text-xs sm:text-sm font-mono">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#ff6a3d]" aria-hidden="true" />
+            <div className="flex-1">
+              <span>{scrubError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setScrubSheetOpen(true)}
+              className="text-xs font-semibold text-[#ff6a3d] underline whitespace-nowrap shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {!scrubError && failedChannels.length > 0 && activeTab !== 'saved' && (
+          <div className="rounded-[10px] bg-[#f3f0e8] border border-[#202020]/12 px-4 py-2.5 text-xs text-[#3a3a3a] flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Partial coverage: {failedChannels.map((f) => f.name).join(', ')} did not respond during the last scrub.
+            </span>
+            <button
+              type="button"
+              onClick={() => setScrubSheetOpen(true)}
+              className="font-semibold text-[#ea2804] hover:underline whitespace-nowrap"
+            >
+              View channels
+            </button>
+          </div>
+        )}
+
+        {/* Prominent Interactive Timeline Scrubber */}
+        {activeTab !== 'saved' && (
+          <TimelineScrubber
+            items={items}
+            milestones={milestones}
+            windowStart={windowStart}
+            windowEnd={windowEnd}
+            brushStart={brushStart}
+            brushEnd={brushEnd}
+            preset={preset}
+            onPresetChange={handlePresetChange}
+            onBrushChange={handleBrushChange}
+            onSnapToDate={handleSnapToDate}
+          />
+        )}
+
+        {/* Pill Filter Toolbar */}
+        {activeTab !== 'saved' && (
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1">
+              <div className="relative flex-1 sm:max-w-xs">
+                <Search className="w-4 h-4 text-[#8d8d8d] absolute left-4 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter loaded headlines, MPs, bills…"
+                  aria-label="Filter loaded headlines"
+                  className="w-full h-[44px] pl-11 pr-4 rounded-full border border-[#202020]/15 bg-white text-sm text-[#202020] placeholder:text-[#8d8d8d]"
+                />
+              </div>
+
+              <select
+                value={topicFilter}
+                onChange={(e) => setTopicFilter(e.target.value)}
+                aria-label="Filter by topic"
+                className="h-[44px] px-4 rounded-full border border-[#202020]/15 bg-white text-xs font-semibold text-[#202020]"
+              >
+                <option value="all">All Topics</option>
+                {availableTopics.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {activeTab !== 'hansard' && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0">
+                  {SOURCE_TOGGLES.map((src) => {
+                    const active = activeGroups.includes(src.id);
+                    return (
+                      <button
+                        key={src.id}
+                        type="button"
+                        onClick={() => toggleGroup(src.id)}
+                        className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                          active
+                            ? 'bg-white border-[#202020] text-[#202020]'
+                            : 'bg-transparent border-[#202020]/15 text-[#646464] hover:border-[#202020]/40'
+                        }`}
+                      >
+                        <span className={`w-2 h-2 rounded-full ${src.dot} ${active ? 'opacity-100' : 'opacity-30'}`} aria-hidden="true" />
+                        <span>{src.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="inline-flex items-center p-0.5 bg-[#f3f0e8] border border-[#202020]/10 rounded-full gap-0.5">
+                {(['EN', 'BM', 'ZH'] as NewsLanguage[]).map((lang) => {
+                  const active = activeLanguages.includes(lang);
+                  return (
+                    <button
+                      key={lang}
+                      type="button"
+                      onClick={() => toggleLang(lang)}
+                      className={`min-h-[32px] px-3 text-[11px] font-mono font-medium rounded-full transition-colors ${
+                        active ? 'bg-[#202020] text-[#fcfcfc]' : 'text-[#575757] hover:text-[#202020]'
+                      }`}
+                    >
+                      {lang}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                className="inline-flex items-center p-0.5 bg-[#f3f0e8] border border-[#202020]/10 rounded-full gap-0.5"
+                title="Translate Chinese media into English or Bahasa Malaysia"
+              >
+                <span className="pl-2.5 pr-1 text-[11px] font-mono text-[#646464] whitespace-nowrap">
+                  ZH→
+                </span>
+                {(['EN', 'BM'] as TranslationTarget[]).map((target) => (
+                  <button
+                    key={target}
+                    type="button"
+                    onClick={() => handleZhTargetChange(target)}
+                    className={`min-h-[32px] px-2.5 text-[11px] font-mono font-medium rounded-full transition-colors ${
+                      zhTarget === target
+                        ? 'bg-[#2b9a66] text-white'
+                        : 'text-[#575757] hover:text-[#202020]'
+                    }`}
+                  >
+                    {target}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setScrubSheetOpen(true)}
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full border border-[#202020] bg-white text-xs font-semibold text-[#202020] hover:bg-[#f3f0e8] whitespace-nowrap shrink-0"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Query</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Active View Content */}
+        {activeTab === 'saved' ? (
+          <SavedView
+            user={user}
+            authReady={authReady}
+            driveConnected={driveConnected}
+            driveMeta={driveMeta}
+            isDriveBusy={isDriveBusy}
+            onSignIn={() => void handleSignIn()}
+            onSignOut={() => void handleSignOut()}
+            onSaveToDrive={() => void handleSaveToDrive()}
+            onLoadFromDrive={() => void handleLoadFromDrive()}
+            onImportDatabase={handleImportDatabase}
+            bookmarks={bookmarks}
+            watchlists={watchlists}
+            snapshots={snapshots}
+            activeItems={filteredItems}
+            brushStart={brushStart}
+            brushEnd={brushEnd}
+            zhTarget={zhTarget}
+            onOpenBookmark={(bm) => {
+              const restored: NewsItem = {
+                id: bm.newsId,
+                titleOriginal: bm.titleOriginal,
+                titleEn: bm.titleEn,
+                summary: bm.summary,
+                outlet: bm.outlet,
+                sourceGroup: bm.sourceGroup,
+                language: bm.language,
+                publishedAt: bm.publishedAt,
+                url: sanitizeHttpUrl(bm.url),
+                topics: bm.topics,
+                entities: [],
+                ingestionMethod: 'web_search',
+              };
+              setSelectedItem(restored);
+              setActiveTab('feed');
+              if (window.innerWidth < 1024) setMobileReaderOpen(true);
+            }}
+            onDeleteBookmark={(id) => void handleDeleteBookmark(id)}
+            onCreateWatchlist={(wl) => void handleCreateWatchlist(wl)}
+            onRunWatchlist={(wl) => void handleRunWatchlist(wl)}
+            onDeleteWatchlist={(id) => void handleDeleteWatchlist(id)}
+            onSaveSnapshot={(title) => void handleSaveSnapshot(title)}
+            onDeleteSnapshot={(id) => void handleDeleteSnapshot(id)}
+          />
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            {/* Primary Stream Column */}
+            <div className="lg:col-span-7 xl:col-span-8 min-w-0">
+              {isScrubbing && items.length === 0 ? (
+                <div className="bg-white border border-[#202020]/12 rounded-[10px] divide-y divide-[#202020]/10">
+                  {Array.from({ length: 6 }).map((_, i) => (
+                    <div key={i} className="px-5 py-5 space-y-2.5 animate-pulse">
+                      <div className="h-3 w-48 bg-[#f3f0e8] rounded-full" />
+                      <div className="h-5 w-11/12 bg-[#f3f0e8] rounded-full" />
+                      <div className="h-3 w-3/4 bg-[#f9f7f3] rounded-full" />
+                    </div>
+                  ))}
+                </div>
+              ) : activeTab === 'timeline' ? (
+                <TimelineSwimlane
+                  items={filteredItems}
+                  milestones={milestones}
+                  selectedId={selectedItem?.id ?? null}
+                  zhTarget={zhTarget}
+                  onSelect={handleSelectItem}
+                />
+              ) : (
+                <section className="bg-white border border-[#202020]/12 rounded-[10px] overflow-hidden">
+                  <div className="px-4 sm:px-5 py-3 bg-[#f3f0e8] border-b border-[#202020]/12 flex items-center justify-between gap-2 text-xs text-[#3a3a3a]">
+                    <span className="font-mono tabular-nums">
+                      {filteredItems.length} {filteredItems.length === 1 ? 'story' : 'stories'}
+                      {lastScrubQuery ? ` matching "${lastScrubQuery}"` : ''}
+                    </span>
+                    {(brushStart !== windowStart || brushEnd !== windowEnd || searchQuery || topicFilter !== 'all') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBrushStart(windowStart);
+                          setBrushEnd(windowEnd);
+                          setSearchQuery('');
+                          setTopicFilter('all');
+                        }}
+                        className="font-semibold text-[#ea2804] hover:underline whitespace-nowrap"
+                      >
+                        Reset filters
+                      </button>
+                    )}
+                  </div>
+
+                  {filteredItems.length === 0 ? (
+                    <div className="px-6 py-16 text-center">
+                      <p className="text-lg font-semibold text-[#202020]">
+                        {activeTab === 'hansard'
+                          ? 'No Parliament Hansard records in this window'
+                          : 'No stories match the current timeline and filters'}
+                      </p>
+                      <p className="mt-2 text-sm text-[#575757] max-w-sm mx-auto">
+                        Expand the scrubber window, enable additional languages, or run a fresh live scrub for this topic.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setScrubSheetOpen(true)}
+                        className="mt-6 inline-flex items-center justify-center gap-2 min-h-[44px] px-6 rounded-full bg-[#202020] text-[#fcfcfc] text-sm font-semibold hover:bg-black transition-colors"
+                      >
+                        <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                        <span>Run Live Scrub</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#202020]/10">
+                      {filteredItems.map((item) => {
+                        const isSelected = selectedItem?.id === item.id;
+                        const saved = bookmarkByNewsId.has(item.id);
+                        const hasCluster = Boolean(item.relatedGroupId);
+                        return (
+                          <article
+                            key={item.id}
+                            className={`transition-colors ${
+                              isSelected ? 'bg-[#f3f0e8]' : 'hover:bg-[#f9f7f3]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleSelectItem(item)}
+                              className="w-full px-4 sm:px-5 py-4 text-left flex items-start justify-between gap-3"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs text-[#646464] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono">
+                                  <span className="font-semibold text-[#202020] font-sans">{item.outlet}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{item.language}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="tabular-nums">
+                                    {formatDisplayDate(item.publishedAt)}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-sans">{item.topics[0] ?? formatSourceGroupLabel(item.sourceGroup)}</span>
+                                  {item.paywalled && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-semibold text-[#202020] font-sans">Paywalled</span>
+                                    </>
+                                  )}
+                                  {(item.verificationStatus === 'unverified' || item.sourceGroup === 'social_unverified') && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-semibold text-[#8d6e48] font-sans">Unverified</span>
+                                    </>
+                                  )}
+                                </div>
+
+                                <h2 className="mt-1.5 text-[16px] font-semibold text-[#202020] leading-snug tracking-[-0.01em]">
+                                  {getDisplayTitle(item, zhTarget)}
+                                </h2>
+
+                                {item.language === 'ZH' && getDisplayTitle(item, zhTarget) !== item.titleOriginal && (
+                                  <p className="mt-1 text-xs text-[#575757] truncate">
+                                    <span className="font-mono text-[#2b9a66] font-medium">ZH→{zhTarget}</span>
+                                    <span className="mx-1.5 text-[#bbbbbb]" aria-hidden="true">·</span>
+                                    <span>{item.titleOriginal}</span>
+                                  </p>
+                                )}
+
+                                <p className="mt-1.5 text-sm text-[#3a3a3a] leading-relaxed line-clamp-2 max-w-[70ch]">
+                                  {getDisplaySummary(item, zhTarget)}
+                                </p>
+
+                                {(item.parliamentSitting || hasCluster) && (
+                                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono font-medium">
+                                    {item.parliamentSitting && (
+                                      <span className="text-[#ea2804]">{item.parliamentSitting}</span>
+                                    )}
+                                    {hasCluster && (
+                                      <span className="inline-flex items-center gap-1 text-[#2b9a66]">
+                                        <Layers className="w-3 h-3" aria-hidden="true" />
+                                        Multi-outlet coverage
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+
+                              <span
+                                className={`mt-0.5 shrink-0 ${saved ? 'text-[#2b9a66]' : 'text-[#bbbbbb]'}`}
+                                aria-hidden="true"
+                              >
+                                {saved ? <BookmarkCheck className="w-4 h-4" /> : <Bookmark className="w-4 h-4" />}
+                              </span>
+                            </button>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              )}
+            </div>
+
+            {/* Sticky Contextual Reader Column (Desktop) */}
+            <aside className="hidden lg:block lg:col-span-5 xl:col-span-4">
+              <div className="sticky top-20">
+                <ArticleReader
+                  item={selectedItem}
+                  zhTarget={zhTarget}
+                  relatedItems={relatedItems}
+                  isBookmarked={selectedItem ? bookmarkByNewsId.has(selectedItem.id) : false}
+                  bookmarkNote={selectedBookmark?.note}
+                  deepDive={
+                    selectedItem
+                      ? deepDiveMap[`${selectedItem.id}_${selectedItem.language === 'ZH' ? zhTarget : selectedItem.language}`] ?? null
+                      : null
+                  }
+                  isDeepDiving={Boolean(selectedItem && deepDiveLoadingId === selectedItem.id)}
+                  deepDiveError={deepDiveError}
+                  onSelectRelated={(rel) => setSelectedItem(rel)}
+                  onToggleBookmark={(it) => void handleToggleBookmark(it)}
+                  onSaveNote={(it, note) => void handleSaveNote(it, note)}
+                  onRunDeepDive={(it) => void handleRunDeepDive(it)}
+                />
+              </div>
+            </aside>
+          </div>
+        )}
+      </main>
+
+      {/* Global Black Footer */}
+      <footer className="mt-16 bg-black text-[#fcfcfc]">
+        <div className="max-w-[1280px] mx-auto px-4 sm:px-8 py-14 space-y-10">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-8 text-sm">
+            <div className="space-y-2.5">
+              <div className="text-xl font-bold tracking-[-0.03em]" style={{ fontFamily: 'var(--font-display)' }}>
+                PantauMY
+              </div>
+              <p className="text-xs text-[#fcfcfc]/70 leading-relaxed max-w-xs">
+                Neutral Malaysian civic news scrubber covering English, Bahasa Malaysia, translated Chinese dailies, Parliament Hansard, and tagged social signals.
+              </p>
+            </div>
+            <div className="space-y-2">
+              <div className="font-mono text-[11px] uppercase tracking-wider text-[#fcfcfc]/55">Views</div>
+              <ul className="space-y-1.5 text-sm text-[#fcfcfc]/85">
+                {NAV_TABS.map((t) => (
+                  <li key={t.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(t.id);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="hover:text-[#ff6a3d] transition-colors"
+                    >
+                      {t.label}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="space-y-2">
+              <div className="font-mono text-[11px] uppercase tracking-wider text-[#fcfcfc]/55">Apps &amp; Storage</div>
+              <p className="text-xs text-[#fcfcfc]/70 leading-relaxed">
+                Installable PWA · Google Drive sync (<code className="font-mono text-[#fcfcfc]/90">pantaumy-local-db.json</code>) · OneDrive local DB · Windows (<code className="font-mono text-[#fcfcfc]/90">src-tauri/</code>) &amp; Android (<code className="font-mono text-[#fcfcfc]/90">android-capacitor/</code>).
+              </p>
+            </div>
+          </div>
+          <div className="pt-6 border-t border-white/15 flex flex-wrap items-center justify-between gap-3 text-xs text-[#fcfcfc]/60 font-mono">
+            <span>PantauMY Civic Monitor</span>
+            <span>Paywalls respected · Social context tagged unverified</span>
+          </div>
+        </div>
+      </footer>
+
+      {/* Mobile Slide-Up Article Reader Sheet */}
+      {mobileReaderOpen && selectedItem && (
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex flex-col justify-end bg-[#202020]/55 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-h-[88vh] bg-[#f9f7f3] rounded-t-[16px] overflow-hidden flex flex-col pb-safe">
+            <div className="pt-2.5 pb-1 flex justify-center shrink-0">
+              <span className="w-10 h-1 rounded-full bg-[#bbbbbb]" aria-hidden="true" />
+            </div>
+            <div className="flex-1 overflow-hidden p-2">
+              <ArticleReader
+                item={selectedItem}
+                zhTarget={zhTarget}
+                relatedItems={relatedItems}
+                isBookmarked={bookmarkByNewsId.has(selectedItem.id)}
+                bookmarkNote={selectedBookmark?.note}
+                deepDive={
+                  deepDiveMap[`${selectedItem.id}_${selectedItem.language === 'ZH' ? zhTarget : selectedItem.language}`] ?? null
+                }
+                isDeepDiving={deepDiveLoadingId === selectedItem.id}
+                deepDiveError={deepDiveError}
+                onSelectRelated={(rel) => setSelectedItem(rel)}
+                onToggleBookmark={(it) => void handleToggleBookmark(it)}
+                onSaveNote={(it, note) => void handleSaveNote(it, note)}
+                onRunDeepDive={(it) => void handleRunDeepDive(it)}
+                onCloseMobile={() => setMobileReaderOpen(false)}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Scrub Configuration Sheet */}
+      <ScrubSheet
+        open={scrubSheetOpen}
+        onClose={() => setScrubSheetOpen(false)}
+        isScrubbing={isScrubbing}
+        initialQuery={lastScrubQuery}
+        initialStart={windowStart}
+        initialEnd={windowEnd}
+        initialGroups={activeGroups}
+        initialLanguages={activeLanguages}
+        zhTarget={zhTarget}
+        onZhTargetChange={handleZhTargetChange}
+        channelStatuses={channelStatuses}
+        onRunScrub={(params) => void runScrub(params)}
+        onSaveWatchlist={(wl) => void handleCreateWatchlist(wl)}
+      />
+
+      {/* Android / Mobile Fixed Bottom Thumb Navigation Bar */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#f9f7f3]/95 backdrop-blur-md border-t border-[#202020]/12 grid grid-cols-4 h-16 pb-safe"
+      >
+        {NAV_TABS.map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                active ? 'text-[#ea2804]' : 'text-[#646464]'
+              }`}
+            >
+              <Icon className="w-5 h-5" aria-hidden="true" />
+              <span className="text-[11px] font-semibold leading-none">{tab.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Quiet Toast Feedback */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-[#202020] text-[#fcfcfc] text-xs font-semibold whitespace-nowrap max-w-[92vw] truncate border border-white/10"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
 }

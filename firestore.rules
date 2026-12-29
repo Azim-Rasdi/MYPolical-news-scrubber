@@ -1,0 +1,165 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    function isValidSourceGroup(val) {
+      return val is string && (val == 'en_bm_media' || val == 'chinese_media' || val == 'hansard_official' || val == 'social_unverified');
+    }
+
+    function isValidLanguage(val) {
+      return val is string && (val == 'EN' || val == 'BM' || val == 'ZH');
+    }
+
+    function isValidBookmark(data, userId) {
+      let hasRequired = data.keys().hasAll([
+        'ownerId', 'newsId', 'titleOriginal', 'titleEn', 'summary',
+        'outlet', 'sourceGroup', 'language', 'publishedAt', 'url',
+        'topics', 'createdAt', 'updatedAt'
+      ]);
+      let hasOnlyAllowed = data.keys().hasOnly([
+        'ownerId', 'newsId', 'titleOriginal', 'titleEn', 'summary',
+        'outlet', 'sourceGroup', 'language', 'publishedAt', 'url',
+        'topics', 'note', 'createdAt', 'updatedAt'
+      ]);
+      let noteOk = !('note' in data) || (data.note is string && data.note.size() <= 1000);
+      let topicsOk = data.topics is list && data.topics.size() <= 8 && (data.topics.size() == 0 || data.topics[0] is string);
+      return hasRequired && hasOnlyAllowed &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId &&
+        isValidId(data.newsId) &&
+        data.titleOriginal is string && data.titleOriginal.size() >= 1 && data.titleOriginal.size() <= 400 &&
+        data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 400 &&
+        data.summary is string && data.summary.size() <= 1200 &&
+        data.outlet is string && data.outlet.size() >= 1 && data.outlet.size() <= 100 &&
+        isValidSourceGroup(data.sourceGroup) &&
+        isValidLanguage(data.language) &&
+        data.publishedAt is string && data.publishedAt.size() >= 1 && data.publishedAt.size() <= 64 &&
+        data.url is string && data.url.size() >= 1 && data.url.size() <= 600 &&
+        data.url.matches('^https?://.+') &&
+        topicsOk &&
+        noteOk &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWatchlist(data, userId) {
+      let hasRequired = data.keys().hasAll([
+        'ownerId', 'name', 'query', 'sourceGroups', 'languages', 'createdAt', 'updatedAt'
+      ]);
+      let hasOnlyAllowed = data.keys().hasOnly([
+        'ownerId', 'name', 'query', 'sourceGroups', 'languages', 'lastRunAt', 'createdAt', 'updatedAt'
+      ]);
+      let lastRunOk = !('lastRunAt' in data) || (data.lastRunAt is string && data.lastRunAt.size() <= 64);
+      let groupsOk = data.sourceGroups is list && data.sourceGroups.size() >= 1 && data.sourceGroups.size() <= 4 &&
+        data.sourceGroups.hasOnly(['en_bm_media', 'chinese_media', 'hansard_official', 'social_unverified']);
+      let langsOk = data.languages is list && data.languages.size() >= 1 && data.languages.size() <= 3 &&
+        data.languages.hasOnly(['EN', 'BM', 'ZH']);
+      return hasRequired && hasOnlyAllowed &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.query is string && data.query.size() <= 200 &&
+        groupsOk &&
+        langsOk &&
+        lastRunOk &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSnapshot(data, userId) {
+      let hasRequired = data.keys().hasAll([
+        'ownerId', 'title', 'dateRangeStart', 'dateRangeEnd', 'itemCount', 'summaryMarkdown', 'createdAt'
+      ]);
+      let hasOnlyAllowed = data.keys().hasOnly([
+        'ownerId', 'title', 'dateRangeStart', 'dateRangeEnd', 'itemCount', 'summaryMarkdown', 'createdAt'
+      ]);
+      return hasRequired && hasOnlyAllowed &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.dateRangeStart is string && data.dateRangeStart.size() >= 1 && data.dateRangeStart.size() <= 32 &&
+        data.dateRangeEnd is string && data.dateRangeEnd.size() >= 1 && data.dateRangeEnd.size() <= 32 &&
+        data.itemCount is number && data.itemCount >= 0 && data.itemCount <= 500 &&
+        data.summaryMarkdown is string && data.summaryMarkdown.size() >= 1 && data.summaryMarkdown.size() <= 12000 &&
+        data.createdAt is timestamp;
+    }
+
+    // Owner-scoped Bookmarks
+    match /users/{userId}/bookmarks/{bookmarkId} {
+      allow get: if isOwner(userId) && isValidId(bookmarkId) && resource.data.ownerId == request.auth.uid;
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isOwner(userId) && isValidId(bookmarkId) &&
+        isValidBookmark(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isOwner(userId) && isValidId(bookmarkId) &&
+        isValidBookmark(incoming(), userId) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().newsId == existing().newsId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['note', 'topics', 'summary', 'updatedAt']);
+      allow delete: if isVerified() && isOwner(userId) && isValidId(bookmarkId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Owner-scoped Watchlists
+    match /users/{userId}/watchlists/{watchlistId} {
+      allow get: if isOwner(userId) && isValidId(watchlistId) && resource.data.ownerId == request.auth.uid;
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isOwner(userId) && isValidId(watchlistId) &&
+        isValidWatchlist(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isOwner(userId) && isValidId(watchlistId) &&
+        isValidWatchlist(incoming(), userId) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'query', 'sourceGroups', 'languages', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastRunAt', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isOwner(userId) && isValidId(watchlistId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Owner-scoped Briefing Snapshots (immutable once saved; can be deleted)
+    match /users/{userId}/snapshots/{snapshotId} {
+      allow get: if isOwner(userId) && isValidId(snapshotId) && resource.data.ownerId == request.auth.uid;
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isOwner(userId) && isValidId(snapshotId) &&
+        isValidSnapshot(incoming(), userId) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isOwner(userId) && isValidId(snapshotId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

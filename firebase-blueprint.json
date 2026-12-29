@@ -1,0 +1,217 @@
+{
+  "entities": {
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "A saved Malaysian political news item or Hansard record bookmarked by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "newsId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic alphanumeric ID of the news item."
+        },
+        "titleOriginal": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Original headline in EN, BM, or Chinese."
+        },
+        "titleEn": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "English headline or gloss."
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1200,
+          "description": "Neutral summary of the item."
+        },
+        "outlet": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Publisher or official source name."
+        },
+        "sourceGroup": {
+          "type": "string",
+          "enum": ["en_bm_media", "chinese_media", "hansard_official", "social_unverified"],
+          "description": "Source channel grouping."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["EN", "BM", "ZH"],
+          "description": "Primary language of the source."
+        },
+        "publishedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp string of publication."
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Canonical source URL."
+        },
+        "topics": {
+          "type": "array",
+          "description": "Bounded list of up to 8 topic labels."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional personal research note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when bookmarked."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "newsId",
+        "titleOriginal",
+        "titleEn",
+        "summary",
+        "outlet",
+        "sourceGroup",
+        "language",
+        "publishedAt",
+        "url",
+        "topics",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Watchlist": {
+      "title": "Watchlist",
+      "description": "A saved recurring monitoring query for Malaysian political news scrubbing.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Human-readable label for the watchlist."
+        },
+        "query": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Search topic or keywords."
+        },
+        "sourceGroups": {
+          "type": "array",
+          "description": "Bounded list of up to 3 enabled source groups."
+        },
+        "languages": {
+          "type": "array",
+          "description": "Bounded list of up to 3 enabled languages."
+        },
+        "lastRunAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp string of the most recent run."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "query",
+        "sourceGroups",
+        "languages",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Snapshot": {
+      "title": "Snapshot",
+      "description": "A saved timeline briefing digest exported from a filtered date range.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Title of the saved briefing snapshot."
+        },
+        "dateRangeStart": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Start ISO date (YYYY-MM-DD)."
+        },
+        "dateRangeEnd": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "End ISO date (YYYY-MM-DD)."
+        },
+        "itemCount": {
+          "type": "number",
+          "description": "Number of articles included in the briefing."
+        },
+        "summaryMarkdown": {
+          "type": "string",
+          "maxLength": 12000,
+          "description": "Compiled markdown briefing digest."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when saved."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "dateRangeStart",
+        "dateRangeEnd",
+        "itemCount",
+        "summaryMarkdown",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "Private owner-scoped bookmarks of news items and Hansard entries."
+    },
+    "/users/{userId}/watchlists/{watchlistId}": {
+      "schema": { "$ref": "#/entities/Watchlist" },
+      "description": "Private owner-scoped recurring monitoring watchlists."
+    },
+    "/users/{userId}/snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/Snapshot" },
+      "description": "Private owner-scoped briefing snapshots."
+    }
+  }
+}
