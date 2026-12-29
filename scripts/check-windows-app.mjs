@@ -53,6 +53,10 @@ try {
   console.log(`ok   ${count} stories loaded`);
   console.log(await evaluate(`[...document.querySelectorAll('main article h2')].slice(0, 5).map((h) => '       ' + h.innerText).join('\\n')`));
 
+  const version = await evaluate(`document.body.innerText.match(/Version (\\d+\\.\\d+\\.\\d+)/)?.[1]`);
+  if (!version || version !== (process.env.VITE_APP_VERSION ?? version)) throw new Error(`Wrong version shown: ${version}`);
+  console.log(`ok   shows version ${version}`);
+
   // Some stories are for subscribers only or refuse the request, so try a few.
   let words = 0;
   for (let i = 0; i < 12 && !words; i += 1) {
@@ -70,6 +74,10 @@ try {
   );
   if (!blocked) throw new Error('The app may read addresses on this computer');
   console.log('ok   private addresses are refused');
+  if (!(await evaluate(`window.__TAURI_INTERNALS__.invoke('open_download', { url: 'https://example.com/a-setup.exe' }).then(() => false, () => true)`))) {
+    throw new Error('The app may open downloads from other sites');
+  }
+  console.log('ok   other downloads are refused');
 } catch (err) {
   console.log(`FAIL ${err.message}`);
   console.log(`App exit code: ${app.exitCode ?? 'still running'}`);

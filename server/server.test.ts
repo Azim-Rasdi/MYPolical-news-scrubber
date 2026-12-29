@@ -12,6 +12,7 @@ import { extractTopicGuess, isPoliticallyRelevant } from '../shared/relevance.ts
 import { matchCitedUrl, resolveCitations } from './sources.ts';
 import { decodeEntities, readCapped, stripHtml } from '../shared/text.ts';
 import { ArticleError, buildArticle, extractArticle } from '../shared/article.ts';
+import { findUpdate, toVersion, versionCode } from '../shared/version.ts';
 import { buildMilestones, deduplicateAndCluster } from '../shared/cluster.ts';
 import { RSS_FEEDS, readFeed } from '../shared/feeds.ts';
 import { createTranslator } from '../shared/translate.ts';
@@ -258,4 +259,24 @@ test('subscriber-only stories show just the lead, and unreadable pages say so', 
   const locked = await buildArticle(request, `<script>{"isAccessibleForFree":false}</script><article>${many(9)}</article>`, createTranslator());
   assert.deepEqual([locked.paywalled, locked.paragraphs.length], [true, 2]);
   await assert.rejects(buildArticle(request, '<div></div>', createTranslator()), ArticleError);
+});
+
+test('versions come from release tags and compare as numbers', () => {
+  assert.equal(toVersion('PantauMY_v0.4'), '0.4.0');
+  assert.equal(toVersion('v1.2.3'), '1.2.3');
+  assert.equal(toVersion('latest'), null);
+  assert.ok(versionCode('0.10') > versionCode('0.9.9'));
+});
+
+test('an update is offered only when it is newer and its file is ready', () => {
+  const from = 'https://github.com/o/r/releases/download/';
+  const release = (tag: string, ...files: string[]) => ({ tag_name: tag, assets: files.map((f) => ({ browser_download_url: f })) });
+  const both = [`${from}v0.4/PantauMY_0.4.0_x64-setup.exe`, `${from}v0.4/PantauMY.apk`];
+  assert.deepEqual(findUpdate(release('v0.4', ...both), '0.3.0', 'android', from), { version: '0.4.0', downloadUrl: both[1] });
+  assert.equal(findUpdate(release('v0.4', ...both), '0.3.0', 'windows', from)?.downloadUrl, both[0]);
+  assert.equal(findUpdate(release('v0.4', ...both), '0.4.0', 'android', from), null);
+  assert.equal(findUpdate(release('v0.4', ...both), '0.5.0', 'android', from), null);
+  assert.equal(findUpdate(release('v0.4'), '0.3.0', 'android', from), null);
+  assert.equal(findUpdate(release('v0.4', 'https://evil.example/PantauMY.apk'), '0.3.0', 'android', from), null);
+  assert.equal(findUpdate({ message: 'Not Found' }, '0.3.0', 'android', from), null);
 });
