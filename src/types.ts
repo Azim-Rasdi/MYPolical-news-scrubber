@@ -3,7 +3,7 @@ export type NewsLanguage = 'EN' | 'BM' | 'ZH';
 export type TranslationTarget = 'EN' | 'BM';
 export type VerificationStatus = 'verified_source' | 'unverified';
 export type DatePreset = '24h' | '7d' | '30d' | '90d' | 'custom';
-export type AppTab = 'feed' | 'timeline' | 'hansard' | 'saved';
+export type AppTab = 'feed' | 'hansard' | 'parliament' | 'saved';
 
 export interface NewsItem {
   id: string;
@@ -109,3 +109,105 @@ export interface SnapshotRecord {
   summaryMarkdown: string;
   createdAtMs: number;
 }
+
+export type ParliamentBloc = 'government' | 'confidence_supply' | 'opposition' | 'vacant';
+
+export interface ParliamentPartySeat {
+  id: string;
+  shortName: string;
+  fullName: string;
+  coalition: string;
+  bloc: ParliamentBloc;
+  seats: number;
+  color: string;
+  region: string;
+  leader: string;
+  supportNote: string;
+  searchTerm: string;
+}
+
+export interface ParliamentIndependentMp {
+  name: string;
+  constituency: string;
+  status: string;
+}
+
+export interface ParliamentVacantSeat {
+  code: string;
+  constituency: string;
+  formerMp: string;
+  vacatedDate: string;
+  note: string;
+}
+
+export interface ParliamentShiftEvent {
+  date: string;
+  title: string;
+  summary: string;
+  source: string;
+}
+
+export interface ParliamentSnapshot {
+  parliamentTerm: string;
+  asOfDate: string;
+  totalSeats: number;
+  filledSeats: number;
+  vacantSeats: number;
+  simpleMajorityFilled: number;
+  simpleMajorityFull: number;
+  twoThirdsMajority: number;
+  governmentTotal: number;
+  confidenceAndSupplyTotal: number;
+  oppositionTotal: number;
+  publiclyCitedFloorCount: number;
+  reconciliationNote: string;
+  coalitions: ParliamentPartySeat[];
+  formerBersatuIndependents: ParliamentIndependentMp[];
+  vacantList: ParliamentVacantSeat[];
+  recentShifts: ParliamentShiftEvent[];
+  sources: Array<{ label: string; url: string }>;
+}
+
+export interface ParliamentLiveCheck {
+  checkedAt: string;
+  summary: string;
+  reportedCounts: {
+    government?: number;
+    confidenceAndSupply?: number;
+    opposition?: number;
+    vacant?: number;
+  };
+  latestDevelopments: Array<{ date: string; note: string }>;
+  citations: Array<{ title: string; url: string }>;
+}
+
+export interface FeedDigestResponse {
+  generatedAt: string;
+  language: TranslationTarget;
+  headline: string;
+  bullets: Array<{
+    text: string;
+    outlet: string;
+    url?: string;
+    unverified?: boolean;
+  }>;
+  note?: string;
+  mode: 'ai' | 'extractive';
+}
+
+export interface ArticleFullTextResponse {
+  url: string;
+  title?: string;
+  outlet?: string;
+  language: NewsLanguage;
+  translatedTo?: TranslationTarget;
+  paywalled: boolean;
+  paywallMessage?: string;
+  paragraphs: string[];
+  originalParagraphs?: string[];
+  wordCount: number;
+  fetchedAt: string;
+}
+
+
+

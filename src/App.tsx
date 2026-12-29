@@ -5,15 +5,21 @@ import {
   Bookmark,
   BookmarkCheck,
   Bookmark as SavedIcon,
-  Clock,
+  CalendarDays,
+  Copy,
+  ExternalLink,
   Landmark,
   Layers,
+  List,
   Newspaper,
   RefreshCw,
   Search,
   SlidersHorizontal,
+  Users,
+  X,
 } from 'lucide-react';
 import { ArticleReader } from './components/ArticleReader';
+import { ParliamentView } from './components/ParliamentView';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { SavedView } from './components/SavedView';
 import { ScrubSheet } from './components/ScrubSheet';
@@ -25,7 +31,9 @@ import {
   formatSourceGroupLabel,
   getDisplaySummary,
   getDisplayTitle,
+  needsZhTranslation,
   sanitizeHttpUrl,
+  splitIntoBulletPoints,
 } from './lib/exports';
 import {
   findDriveDatabaseFile,
@@ -56,10 +64,12 @@ import {
 } from './lib/firebase';
 import type {
   AppTab,
+  ArticleFullTextResponse,
   BookmarkRecord,
   ChannelStatus,
   DatePreset,
   DeepDiveAnalysis,
+  FeedDigestResponse,
   NewsItem,
   NewsLanguage,
   ScrubResponse,
@@ -94,11 +104,11 @@ function readLocalJson<T>(key: string, fallback: T): T {
   }
 }
 
-const NAV_TABS: Array<{ id: AppTab; label: string; icon: React.FC<{ className?: string }> }> = [
-  { id: 'feed', label: 'Feed', icon: Newspaper },
-  { id: 'timeline', label: 'Timeline', icon: Clock },
-  { id: 'hansard', label: 'Hansard', icon: Landmark },
-  { id: 'saved', label: 'Saved', icon: SavedIcon },
+const NAV_TABS: Array<{ id: AppTab; label: string; mobileLabel: string; icon: React.FC<{ className?: string }> }> = [
+  { id: 'feed', label: 'Feed', mobileLabel: 'Feed', icon: Newspaper },
+  { id: 'hansard', label: 'Hansard', mobileLabel: 'Hansard', icon: Landmark },
+  { id: 'parliament', label: 'Parliament', mobileLabel: 'Seats', icon: Users },
+  { id: 'saved', label: 'Saved', mobileLabel: 'Saved', icon: SavedIcon },
 ];
 
 const SOURCE_TOGGLES: Array<{ id: SourceGroup; label: string; dot: string }> = [
@@ -155,6 +165,15 @@ export default function App() {
     }
   }, []);
 
+  // Feed display & Bullet Digest state
+  const [feedLayout, setFeedLayout] = useState<'list' | 'by_day'>('list');
+  const [bulletMode, setBulletMode] = useState(false);
+  const [digest, setDigest] = useState<FeedDigestResponse | null>(null);
+  const [isDigesting, setIsDigesting] = useState(false);
+  const [digestError, setDigestError] = useState<string | null>(null);
+  const [isTranslatingZh, setIsTranslatingZh] = useState(false);
+  const attemptedTranslateIdsRef = useRef<Set<string>>(new Set());
+
   // Reader & Deep Dive state
   const [selectedItem, setSelectedItem] = useState<NewsItem | null>(null);
   const [mobileReaderOpen, setMobileReaderOpen] = useState(false);
@@ -162,6 +181,9 @@ export default function App() {
   const [deepDiveMap, setDeepDiveMap] = useState<Record<string, DeepDiveAnalysis>>({});
   const [deepDiveLoadingId, setDeepDiveLoadingId] = useState<string | null>(null);
   const [deepDiveError, setDeepDiveError] = useState<string | null>(null);
+  const [fullTextMap, setFullTextMap] = useState<Record<string, ArticleFullTextResponse>>({});
+  const [fullTextLoadingId, setFullTextLoadingId] = useState<string | null>(null);
+  const [fullTextError, setFullTextError] = useState<string | null>(null);
 
   // Auth & persistence state
   const [user, setUser] = useState<User | null>(null);
@@ -285,6 +307,93 @@ export default function App() {
       });
     }
   }, [runScrub]);
+
+  // Automatically translate any loaded/cached Chinese items missing EN or BM text
+  useEffect(() => {
+    const missing = items.filter(
+      (it) => needsZhTranslation(it) && !attemptedTranslateIdsRef.current.has(it.id)
+    );
+    if (missing.length === 0) return;
+
+    const batch = missing.slice(0, 16);
+    batch.forEach((it) => attemptedTranslateIdsRef.current.add(it.id));
+
+    let cancelled = false;
+    setIsTranslatingZh(true);
+    (async () => {
+      try {
+        const res = await fetch('/api/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: batch.map((it) => ({
+              id: it.id,
+              titleOriginal: it.titleOriginal,
+              summary: it.summary,
+            })),
+          }),
+        });
+        if (!res.ok) return;
+        const payload = (await res.json()) as {
+          translations?: Array<{
+            id: string;
+            titleEn?: string;
+            titleBm?: string;
+            summaryEn?: string;
+            summaryBm?: string;
+          }>;
+        };
+        const map = new Map((payload.translations ?? []).map((t) => [t.id, t]));
+        if (map.size === 0 || cancelled) return;
+
+        setItems((prev) => {
+          const next = prev.map((it) => {
+            const tr = map.get(it.id);
+            if (!tr) return it;
+            return {
+              ...it,
+              titleEn: tr.titleEn || it.titleEn,
+              titleBm: tr.titleBm || it.titleBm,
+              summary: tr.summaryEn || it.summary,
+              summaryEn: tr.summaryEn || it.summaryEn,
+              summaryBm: tr.summaryBm || it.summaryBm,
+            };
+          });
+          try {
+            const cached = readLocalJson<ScrubResponse | null>(CACHE_KEY, null);
+            if (cached) {
+              localStorage.setItem(CACHE_KEY, JSON.stringify({ ...cached, items: next }));
+            }
+          } catch {
+            // ignore storage errors
+          }
+          return next;
+        });
+
+        setSelectedItem((prev) => {
+          if (!prev) return prev;
+          const tr = map.get(prev.id);
+          if (!tr) return prev;
+          return {
+            ...prev,
+            titleEn: tr.titleEn || prev.titleEn,
+            titleBm: tr.titleBm || prev.titleBm,
+            summary: tr.summaryEn || prev.summary,
+            summaryEn: tr.summaryEn || prev.summaryEn,
+            summaryBm: tr.summaryBm || prev.summaryBm,
+          };
+        });
+      } catch {
+        // non-blocking background translation
+      } finally {
+        if (!cancelled) setIsTranslatingZh(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [items]);
 
   // Auth listener & Firestore hydration
   useEffect(() => {
@@ -412,8 +521,38 @@ export default function App() {
   const handleSelectItem = (item: NewsItem) => {
     setSelectedItem(item);
     setDeepDiveError(null);
+    setFullTextError(null);
     if (window.innerWidth < 1024) {
       setMobileReaderOpen(true);
+    }
+  };
+
+  // Load full open-access article text (respects paywalls, translates ZH)
+  const handleReadFullText = async (item: NewsItem) => {
+    const cacheKey = `${item.id}_${item.language === 'ZH' ? zhTarget : item.language}`;
+    setFullTextLoadingId(item.id);
+    setFullTextError(null);
+    try {
+      const res = await fetch('/api/article', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: item.url,
+          language: item.language,
+          translationTarget: zhTarget,
+          paywalled: Boolean(item.paywalled),
+        }),
+      });
+      if (!res.ok) {
+        const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errPayload.error || `Unable to load full text (${res.status}).`);
+      }
+      const data = (await res.json()) as ArticleFullTextResponse;
+      setFullTextMap((prev) => ({ ...prev, [cacheKey]: data }));
+    } catch (err) {
+      setFullTextError(err instanceof Error ? err.message : 'Unable to load article text right now.');
+    } finally {
+      setFullTextLoadingId(null);
     }
   };
 
@@ -446,6 +585,56 @@ export default function App() {
       setDeepDiveError(err instanceof Error ? err.message : 'Unable to analyze this article.');
     } finally {
       setDeepDiveLoadingId(null);
+    }
+  };
+
+  // Generate executive bullet digest of currently visible stories
+  const handleGenerateDigest = async () => {
+    if (filteredItems.length === 0) {
+      showToast('No stories in the current filter to summarize.');
+      return;
+    }
+    setIsDigesting(true);
+    setDigestError(null);
+    try {
+      const res = await fetch('/api/digest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          language: zhTarget,
+          items: filteredItems.slice(0, 15).map((it) => ({
+            title: getDisplayTitle(it, zhTarget),
+            summary: getDisplaySummary(it, zhTarget),
+            outlet: it.outlet,
+            url: it.url,
+            unverified: it.verificationStatus === 'unverified' || it.sourceGroup === 'social_unverified',
+          })),
+        }),
+      });
+      if (!res.ok) {
+        const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errPayload.error || `Digest failed (${res.status})`);
+      }
+      const data = (await res.json()) as FeedDigestResponse;
+      setDigest(data);
+    } catch (err) {
+      setDigestError(err instanceof Error ? err.message : 'Unable to create bullet summary.');
+    } finally {
+      setIsDigesting(false);
+    }
+  };
+
+  const handleCopyDigest = async () => {
+    if (!digest) return;
+    const text = [
+      digest.headline,
+      ...digest.bullets.map((b) => `- ${b.text} (${b.outlet}${b.unverified ? ' · Unverified' : ''})`),
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('Bullet summary copied.');
+    } catch {
+      showToast('Could not copy automatically — select text to copy.');
     }
   };
 
@@ -831,13 +1020,13 @@ export default function App() {
           <div className="max-w-[1280px] mx-auto px-4 sm:px-6 pt-8 pb-6 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
             <div>
               <h1 className="text-[clamp(2rem,5vw,3.5rem)] font-bold leading-[1.0] tracking-[-0.03em] text-[#202020]">
-                {activeTab === 'timeline' && 'Event Timeline'}
                 {activeTab === 'hansard' && 'Parliament Hansard'}
+                {activeTab === 'parliament' && 'Dewan Rakyat Seats'}
                 {activeTab === 'saved' && 'Saved Archive'}
               </h1>
               <p className="mt-2 text-sm sm:text-base text-[#575757]">
-                {activeTab === 'timeline' && 'Chronological view across dailies, Parliament sittings, and tagged public signals.'}
                 {activeTab === 'hansard' && 'Official Dewan Rakyat / Dewan Negara records, PMO releases, and ministry statements.'}
+                {activeTab === 'parliament' && '15th Parliament hemicycle, government-support ledger, coalition affiliations, and 2026 realignments.'}
                 {activeTab === 'saved' && 'Bookmarks, watchlists, snapshots, Google Drive sync, and portable OneDrive database files.'}
               </p>
             </div>
@@ -867,7 +1056,7 @@ export default function App() {
           </div>
         )}
 
-        {!scrubError && failedChannels.length > 0 && activeTab !== 'saved' && (
+        {!scrubError && failedChannels.length > 0 && activeTab !== 'saved' && activeTab !== 'parliament' && (
           <div className="rounded-[10px] bg-[#f3f0e8] border border-[#202020]/12 px-4 py-2.5 text-xs text-[#3a3a3a] flex flex-wrap items-center justify-between gap-2">
             <span>
               Partial coverage: {failedChannels.map((f) => f.name).join(', ')} did not respond during the last scrub.
@@ -883,7 +1072,7 @@ export default function App() {
         )}
 
         {/* Prominent Interactive Timeline Scrubber */}
-        {activeTab !== 'saved' && (
+        {activeTab !== 'saved' && activeTab !== 'parliament' && (
           <TimelineScrubber
             items={items}
             milestones={milestones}
@@ -899,7 +1088,7 @@ export default function App() {
         )}
 
         {/* Pill Filter Toolbar */}
-        {activeTab !== 'saved' && (
+        {activeTab !== 'saved' && activeTab !== 'parliament' && (
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1">
               <div className="relative flex-1 sm:max-w-xs">
@@ -996,6 +1185,16 @@ export default function App() {
 
               <button
                 type="button"
+                onClick={() => void handleGenerateDigest()}
+                disabled={isDigesting || filteredItems.length === 0}
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full bg-[#202020] text-[#fcfcfc] text-xs font-semibold hover:bg-black disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <List className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isDigesting ? 'Summarizing…' : 'Bullet Digest'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setScrubSheetOpen(true)}
                 className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-full border border-[#202020] bg-white text-xs font-semibold text-[#202020] hover:bg-[#f3f0e8] whitespace-nowrap shrink-0"
               >
@@ -1007,7 +1206,16 @@ export default function App() {
         )}
 
         {/* Active View Content */}
-        {activeTab === 'saved' ? (
+        {activeTab === 'parliament' ? (
+          <ParliamentView
+            onSearchNewsForParty={(query) => {
+              setSearchQuery(query);
+              setTopicFilter('all');
+              setActiveTab('feed');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        ) : activeTab === 'saved' ? (
           <SavedView
             user={user}
             authReady={authReady}
@@ -1055,7 +1263,154 @@ export default function App() {
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
             {/* Primary Stream Column */}
-            <div className="lg:col-span-7 xl:col-span-8 min-w-0">
+            <div className="lg:col-span-7 xl:col-span-8 min-w-0 space-y-4">
+              {/* Executive Bullet Digest Dark Pull-Quote Well */}
+              {(digest || digestError) && (
+                <section className="bg-[#202020] text-[#fcfcfc] rounded-[16px] p-5 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-white/15">
+                    <div>
+                      <div className="text-[11px] font-mono text-[#fcfcfc]/65">
+                        Bullet Digest · {digest?.language ?? zhTarget}
+                        {digest?.mode === 'extractive' ? ' · Quick extract' : ''}
+                      </div>
+                      <h2 className="mt-0.5 text-lg font-bold tracking-[-0.02em]">
+                        {digestError ? 'Summary unavailable' : digest?.headline}
+                      </h2>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {digest && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyDigest()}
+                          className="inline-flex items-center gap-1.5 h-[32px] px-3 rounded-full border border-white/20 text-xs font-semibold text-[#fcfcfc] hover:bg-white/10"
+                        >
+                          <Copy className="w-3 h-3" aria-hidden="true" />
+                          <span>Copy</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDigest(null);
+                          setDigestError(null);
+                        }}
+                        aria-label="Close bullet digest"
+                        className="w-8 h-8 rounded-full border border-white/20 flex items-center justify-center text-[#fcfcfc]/80 hover:text-white hover:bg-white/10"
+                      >
+                        <X className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                  {digestError ? (
+                    <p className="text-xs text-[#ff6a3d]">{digestError}</p>
+                  ) : (
+                    digest && (
+                      <>
+                        <ul className="space-y-2 text-sm text-[#fcfcfc]/90 leading-relaxed list-disc pl-5">
+                          {digest.bullets.map((b, idx) => {
+                            const safeUrl = sanitizeHttpUrl(b.url);
+                            return (
+                              <li key={idx}>
+                                <span>{b.text}</span>{' '}
+                                {safeUrl ? (
+                                  <a
+                                    href={safeUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-0.5 text-xs font-mono text-[#ff6a3d] hover:underline"
+                                  >
+                                    <span>{b.outlet}</span>
+                                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                                  </a>
+                                ) : (
+                                  <span className="text-xs font-mono text-[#fcfcfc]/65">({b.outlet})</span>
+                                )}
+                                {b.unverified && (
+                                  <span className="ml-1.5 text-[11px] font-mono text-[#f4a8a0]">
+                                    [Unverified]
+                                  </span>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        {digest.note && (
+                          <p className="text-[11px] text-[#fcfcfc]/60 font-mono pt-1">{digest.note}</p>
+                        )}
+                      </>
+                    )
+                  )}
+                </section>
+              )}
+
+              {/* Unified Stream Header Bar: count + List/By Day + Full/Bullets */}
+              <div className="bg-white border border-[#202020]/12 rounded-[10px] px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[#3a3a3a]">
+                  <span className="font-mono tabular-nums">
+                    {filteredItems.length} {filteredItems.length === 1 ? 'story' : 'stories'}
+                    {lastScrubQuery ? ` matching "${lastScrubQuery}"` : ''}
+                  </span>
+                  {isTranslatingZh && (
+                    <span className="font-mono text-[#2b9a66]">· Translating Chinese dailies…</span>
+                  )}
+                  {(brushStart !== windowStart || brushEnd !== windowEnd || searchQuery || topicFilter !== 'all') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBrushStart(windowStart);
+                        setBrushEnd(windowEnd);
+                        setSearchQuery('');
+                        setTopicFilter('all');
+                      }}
+                      className="font-semibold text-[#ea2804] hover:underline whitespace-nowrap"
+                    >
+                      Reset filters
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <div
+                    className="inline-flex items-center p-0.5 bg-[#f3f0e8] border border-[#202020]/10 rounded-full gap-0.5"
+                    role="group"
+                    aria-label="Feed grouping"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setFeedLayout('list')}
+                      className={`inline-flex items-center gap-1 min-h-[30px] px-2.5 text-[11px] font-semibold rounded-full transition-colors whitespace-nowrap ${
+                        feedLayout === 'list' ? 'bg-[#202020] text-[#fcfcfc]' : 'text-[#575757] hover:text-[#202020]'
+                      }`}
+                    >
+                      <List className="w-3 h-3" aria-hidden="true" />
+                      <span>List</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFeedLayout('by_day')}
+                      className={`inline-flex items-center gap-1 min-h-[30px] px-2.5 text-[11px] font-semibold rounded-full transition-colors whitespace-nowrap ${
+                        feedLayout === 'by_day' ? 'bg-[#202020] text-[#fcfcfc]' : 'text-[#575757] hover:text-[#202020]'
+                      }`}
+                    >
+                      <CalendarDays className="w-3 h-3" aria-hidden="true" />
+                      <span>By Day</span>
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setBulletMode((v) => !v)}
+                    className={`inline-flex items-center min-h-[32px] px-3 rounded-full border text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                      bulletMode
+                        ? 'bg-[#ea2804] border-[#ea2804] text-white'
+                        : 'bg-white border-[#202020]/15 text-[#202020] hover:border-[#202020]/40'
+                    }`}
+                  >
+                    {bulletMode ? 'Bullets On' : 'Bullet Mode'}
+                  </button>
+                </div>
+              </div>
+
               {isScrubbing && items.length === 0 ? (
                 <div className="bg-white border border-[#202020]/12 rounded-[10px] divide-y divide-[#202020]/10">
                   {Array.from({ length: 6 }).map((_, i) => (
@@ -1066,36 +1421,17 @@ export default function App() {
                     </div>
                   ))}
                 </div>
-              ) : activeTab === 'timeline' ? (
+              ) : feedLayout === 'by_day' ? (
                 <TimelineSwimlane
                   items={filteredItems}
                   milestones={milestones}
                   selectedId={selectedItem?.id ?? null}
                   zhTarget={zhTarget}
+                  bulletMode={bulletMode}
                   onSelect={handleSelectItem}
                 />
               ) : (
                 <section className="bg-white border border-[#202020]/12 rounded-[10px] overflow-hidden">
-                  <div className="px-4 sm:px-5 py-3 bg-[#f3f0e8] border-b border-[#202020]/12 flex items-center justify-between gap-2 text-xs text-[#3a3a3a]">
-                    <span className="font-mono tabular-nums">
-                      {filteredItems.length} {filteredItems.length === 1 ? 'story' : 'stories'}
-                      {lastScrubQuery ? ` matching "${lastScrubQuery}"` : ''}
-                    </span>
-                    {(brushStart !== windowStart || brushEnd !== windowEnd || searchQuery || topicFilter !== 'all') && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBrushStart(windowStart);
-                          setBrushEnd(windowEnd);
-                          setSearchQuery('');
-                          setTopicFilter('all');
-                        }}
-                        className="font-semibold text-[#ea2804] hover:underline whitespace-nowrap"
-                      >
-                        Reset filters
-                      </button>
-                    )}
-                  </div>
 
                   {filteredItems.length === 0 ? (
                     <div className="px-6 py-16 text-center">
@@ -1171,9 +1507,17 @@ export default function App() {
                                   </p>
                                 )}
 
-                                <p className="mt-1.5 text-sm text-[#3a3a3a] leading-relaxed line-clamp-2 max-w-[70ch]">
-                                  {getDisplaySummary(item, zhTarget)}
-                                </p>
+                                {bulletMode ? (
+                                  <ul className="mt-2 space-y-1 text-sm text-[#3a3a3a] leading-relaxed list-disc pl-4 max-w-[70ch]">
+                                    {splitIntoBulletPoints(getDisplaySummary(item, zhTarget), 3).map((pt, idx) => (
+                                      <li key={idx}>{pt}</li>
+                                    ))}
+                                  </ul>
+                                ) : (
+                                  <p className="mt-1.5 text-sm text-[#3a3a3a] leading-relaxed line-clamp-2 max-w-[70ch]">
+                                    {getDisplaySummary(item, zhTarget)}
+                                  </p>
+                                )}
 
                                 {(item.parliamentSitting || hasCluster) && (
                                   <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono font-medium">
@@ -1222,6 +1566,14 @@ export default function App() {
                   }
                   isDeepDiving={Boolean(selectedItem && deepDiveLoadingId === selectedItem.id)}
                   deepDiveError={deepDiveError}
+                  fullText={
+                    selectedItem
+                      ? fullTextMap[`${selectedItem.id}_${selectedItem.language === 'ZH' ? zhTarget : selectedItem.language}`] ?? null
+                      : null
+                  }
+                  isLoadingFullText={Boolean(selectedItem && fullTextLoadingId === selectedItem.id)}
+                  fullTextError={fullTextError}
+                  onReadFullText={(it) => void handleReadFullText(it)}
                   onSelectRelated={(rel) => setSelectedItem(rel)}
                   onToggleBookmark={(it) => void handleToggleBookmark(it)}
                   onSaveNote={(it, note) => void handleSaveNote(it, note)}
@@ -1285,11 +1637,11 @@ export default function App() {
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-h-[88vh] bg-[#f9f7f3] rounded-t-[16px] overflow-hidden flex flex-col pb-safe">
+          <div className="w-full h-[88vh] max-h-[88vh] bg-[#f9f7f3] rounded-t-[16px] overflow-hidden flex flex-col min-h-0 pb-safe">
             <div className="pt-2.5 pb-1 flex justify-center shrink-0">
               <span className="w-10 h-1 rounded-full bg-[#bbbbbb]" aria-hidden="true" />
             </div>
-            <div className="flex-1 overflow-hidden p-2">
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-2">
               <ArticleReader
                 item={selectedItem}
                 zhTarget={zhTarget}
@@ -1301,6 +1653,12 @@ export default function App() {
                 }
                 isDeepDiving={deepDiveLoadingId === selectedItem.id}
                 deepDiveError={deepDiveError}
+                fullText={
+                  fullTextMap[`${selectedItem.id}_${selectedItem.language === 'ZH' ? zhTarget : selectedItem.language}`] ?? null
+                }
+                isLoadingFullText={fullTextLoadingId === selectedItem.id}
+                fullTextError={fullTextError}
+                onReadFullText={(it) => void handleReadFullText(it)}
                 onSelectRelated={(rel) => setSelectedItem(rel)}
                 onToggleBookmark={(it) => void handleToggleBookmark(it)}
                 onSaveNote={(it, note) => void handleSaveNote(it, note)}
@@ -1347,7 +1705,7 @@ export default function App() {
               }`}
             >
               <Icon className="w-5 h-5" aria-hidden="true" />
-              <span className="text-[11px] font-semibold leading-none">{tab.label}</span>
+              <span className="text-[10px] font-semibold leading-none whitespace-nowrap">{tab.mobileLabel}</span>
             </button>
           );
         })}

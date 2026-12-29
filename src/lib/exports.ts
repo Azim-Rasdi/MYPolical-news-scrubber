@@ -1,15 +1,51 @@
 import type { NewsItem, TranslationTarget } from '../types';
 
+export function containsCjk(text?: string): boolean {
+  if (!text) return false;
+  return /[\u3400-\u9fff\uf900-\ufaff]/.test(text);
+}
+
+export function needsZhTranslation(item: NewsItem, target?: TranslationTarget): boolean {
+  const isZh = item.language === 'ZH' || containsCjk(item.titleOriginal);
+  if (!isZh) return false;
+  const needEn = !item.titleEn?.trim() || containsCjk(item.titleEn);
+  const needBm = !item.titleBm?.trim() || containsCjk(item.titleBm);
+  if (target === 'EN') return needEn;
+  if (target === 'BM') return needBm;
+  return needEn || needBm;
+}
+
+export function splitIntoBulletPoints(text: string, maxBullets = 3): string[] {
+  const cleaned = (text || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  const rawParts = cleaned
+    .split(/(?<=[.!?。！？])\s+|;\s+/)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 14);
+  if (rawParts.length >= 2) {
+    return rawParts.slice(0, maxBullets);
+  }
+  // Fallback: split on major clause dividers for single long sentences
+  const clauseParts = cleaned
+    .split(/\s+[—–-]\s+|,\s+(?=(?:while|whereas|and|but|after|before|including|meanwhile|manakala|sementara|selepas|sebelum)\b)/i)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 16);
+  if (clauseParts.length >= 2) {
+    return clauseParts.slice(0, maxBullets);
+  }
+  return [cleaned];
+}
+
 export function getDisplayTitle(item: NewsItem, zhTarget: TranslationTarget): string {
-  if (item.language === 'ZH') {
+  if (item.language === 'ZH' || containsCjk(item.titleOriginal)) {
     if (zhTarget === 'BM' && item.titleBm?.trim()) return item.titleBm.trim();
-    return item.titleEn || item.titleOriginal;
+    if (item.titleEn?.trim()) return item.titleEn.trim();
   }
   return item.titleOriginal || item.titleEn;
 }
 
 export function getDisplaySummary(item: NewsItem, zhTarget: TranslationTarget): string {
-  if (item.language === 'ZH') {
+  if (item.language === 'ZH' || containsCjk(item.titleOriginal)) {
     if (zhTarget === 'BM' && item.summaryBm?.trim()) return item.summaryBm.trim();
     if (item.summaryEn?.trim()) return item.summaryEn.trim();
   }

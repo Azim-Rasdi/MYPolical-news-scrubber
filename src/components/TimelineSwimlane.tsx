@@ -5,7 +5,9 @@ import {
   formatDisplayDate,
   formatShortDay,
   formatSourceGroupLabel,
+  getDisplaySummary,
   getDisplayTitle,
+  splitIntoBulletPoints,
 } from '../lib/exports';
 
 interface TimelineSwimlaneProps {
@@ -13,6 +15,7 @@ interface TimelineSwimlaneProps {
   milestones: TimelineMilestone[];
   selectedId: string | null;
   zhTarget: TranslationTarget;
+  bulletMode?: boolean;
   onSelect: (item: NewsItem) => void;
 }
 
@@ -21,6 +24,7 @@ export const TimelineSwimlane: React.FC<TimelineSwimlaneProps> = ({
   milestones,
   selectedId,
   zhTarget,
+  bulletMode = false,
   onSelect,
 }) => {
   const grouped = useMemo(() => {
@@ -146,6 +150,13 @@ export const TimelineSwimlane: React.FC<TimelineSwimlaneProps> = ({
                         <div className="mt-1 text-xs text-[#575757] truncate">
                           <span className="text-[#2b9a66] font-mono">ZH→{zhTarget}</span> · {item.titleOriginal}
                         </div>
+                      )}
+                      {bulletMode && (
+                        <ul className="mt-2 space-y-1 text-xs text-[#3a3a3a] leading-relaxed list-disc pl-4 max-w-[68ch]">
+                          {splitIntoBulletPoints(getDisplaySummary(item, zhTarget), 3).map((pt, idx) => (
+                            <li key={idx}>{pt}</li>
+                          ))}
+                        </ul>
                       )}
                     </div>
                   </button>

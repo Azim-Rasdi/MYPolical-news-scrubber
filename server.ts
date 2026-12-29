@@ -13,6 +13,7 @@ import type {
   NewsLanguage,
   SourceGroup,
   TimelineMilestone,
+  TranslationTarget,
 } from './src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -25,6 +26,53 @@ const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
+
+// Prevent repeated slow 429 retries when the Gemini quota window is exhausted.
+let geminiCooldownUntil = 0;
+
+function isQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /\b429\b|quota|rate[- ]limit|RESOURCE_EXHAUSTED/i.test(msg);
+}
+
+function markGeminiQuotaHit(err: unknown): void {
+  if (isQuotaError(err)) {
+    geminiCooldownUntil = Date.now() + 90_000;
+  }
+}
+
+function hasCjk(text?: string): boolean {
+  if (!text) return false;
+  return /[\u3400-\u9fff\uf900-\ufaff]/.test(text);
+}
+
+async function translateTextViaPublicApi(text: string, target: 'en' | 'ms'): Promise<string> {
+  const cleaned = text.trim().slice(0, 900);
+  if (!cleaned) return '';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const url = new URL('https://translate.googleapis.com/translate_a/single');
+    url.searchParams.set('client', 'gtx');
+    url.searchParams.set('sl', 'zh-CN');
+    url.searchParams.set('tl', target);
+    url.searchParams.set('dt', 't');
+    url.searchParams.set('q', cleaned);
+    const res = await fetch(url.toString(), { signal: controller.signal });
+    if (!res.ok) return '';
+    const data = (await res.json()) as unknown;
+    if (!Array.isArray(data) || !Array.isArray(data[0])) return '';
+    const translated = (data[0] as unknown[])
+      .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+      .join('')
+      .trim();
+    return translated;
+  } catch {
+    return '';
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
@@ -341,7 +389,7 @@ async function runGroundedSearch(opts: {
   dateStart: string;
   dateEnd: string;
 }): Promise<{ items: NewsItem[]; milestones: TimelineMilestone[]; status: ChannelStatus }> {
-  if (!process.env.GEMINI_API_KEY) {
+  if (!process.env.GEMINI_API_KEY || Date.now() < geminiCooldownUntil) {
     return {
       items: [],
       milestones: [],
@@ -352,7 +400,9 @@ async function runGroundedSearch(opts: {
         language: opts.languageHint,
         ok: false,
         count: 0,
-        error: 'GEMINI_API_KEY is not configured on the server.',
+        error: !process.env.GEMINI_API_KEY
+          ? 'GEMINI_API_KEY is not configured on the server.'
+          : 'Search quota temporarily cooling down — live RSS feeds remain active.',
       },
     };
   }
@@ -503,6 +553,7 @@ async function runGroundedSearch(opts: {
       },
     };
   } catch (err) {
+    markGeminiQuotaHit(err);
     return {
       items: [],
       milestones: [],
@@ -520,70 +571,122 @@ async function runGroundedSearch(opts: {
 }
 
 async function enrichNonEnglishRss(items: NewsItem[]): Promise<NewsItem[]> {
-  if (!process.env.GEMINI_API_KEY) return items;
-  // Translate Chinese (ZH) RSS items into BOTH English and Bahasa Malaysia.
-  // Keep BM and EN items in their original language as published.
-  const targets = items.filter((it) => it.ingestionMethod === 'rss' && it.language === 'ZH').slice(0, 12);
+  // Translate ANY Chinese-language item (RSS or search) missing English or BM text.
+  const targets = items
+    .filter(
+      (it) =>
+        (it.language === 'ZH' || hasCjk(it.titleOriginal)) &&
+        (!it.titleEn?.trim() || hasCjk(it.titleEn) || !it.titleBm?.trim() || hasCjk(it.titleBm))
+    )
+    .slice(0, 16);
   if (targets.length === 0) return items;
 
-  try {
-    const compact = targets.map((t) => ({
-      id: t.id,
-      title: t.titleOriginal,
-      desc: t.summary.slice(0, 260),
-    }));
+  const byId = new Map<
+    string,
+    { titleEn?: string; titleBm?: string; summaryEn?: string; summaryBm?: string; entities?: string[] }
+  >();
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: `Translate these Chinese-language Malaysian political news headlines and descriptions into BOTH clear, neutral English (titleEn, summaryEn) AND natural formal Bahasa Malaysia (titleBm, summaryBm). Also list up to 4 political entities (MPs, ministries, coalitions, states). Input:\n${JSON.stringify(compact)}`,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              id: { type: 'string' },
-              titleEn: { type: 'string' },
-              titleBm: { type: 'string' },
-              summaryEn: { type: 'string' },
-              summaryBm: { type: 'string' },
-              entities: { type: 'array', items: { type: 'string' } },
-            },
-            required: ['id', 'titleEn', 'titleBm', 'summaryEn', 'summaryBm'],
-          },
-        },
-      },
-    });
+  // Tier 1: Gemini batch translation (skipped immediately if quota cooling down)
+  if (process.env.GEMINI_API_KEY && Date.now() >= geminiCooldownUntil) {
+    try {
+      const compact = targets.map((t) => ({
+        id: t.id,
+        title: t.titleOriginal,
+        desc: (t.summary || '').slice(0, 260),
+      }));
 
-    const enrichedList = JSON.parse(interaction.output_text?.trim() || '[]') as Array<{
-      id: string;
-      titleEn: string;
-      titleBm: string;
-      summaryEn: string;
-      summaryBm: string;
-      entities?: string[];
-    }>;
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Translate these Chinese-language Malaysian political news headlines and descriptions into BOTH clear, neutral English (titleEn, summaryEn) AND natural formal Bahasa Malaysia (titleBm, summaryBm). Also list up to 4 political entities. Return strictly valid JSON inside a \`\`\`json code block as an array: [{"id":string,"titleEn":string,"titleBm":string,"summaryEn":string,"summaryBm":string,"entities":string[]}].\n\nInput:\n${JSON.stringify(compact)}`,
+        store: false,
+      });
 
-    const byId = new Map(enrichedList.map((e) => [e.id, e]));
-    return items.map((it) => {
-      const match = byId.get(it.id);
-      if (!match) return it;
-      return {
-        ...it,
-        titleEn: match.titleEn?.trim() || it.titleEn,
-        titleBm: match.titleBm?.trim() || it.titleBm,
-        summary: match.summaryEn?.trim() || it.summary,
-        summaryEn: match.summaryEn?.trim() || it.summaryEn,
-        summaryBm: match.summaryBm?.trim() || it.summaryBm,
-        entities: Array.isArray(match.entities) ? match.entities.slice(0, 5) : it.entities,
-      };
-    });
-  } catch {
-    return items;
+      const parsed = JSON.parse(extractJsonBlock(interaction.output_text ?? '[]')) as Array<{
+        id?: string;
+        titleEn?: string;
+        titleBm?: string;
+        summaryEn?: string;
+        summaryBm?: string;
+        entities?: string[];
+      }>;
+      if (Array.isArray(parsed)) {
+        for (const e of parsed) {
+          if (e?.id) {
+            byId.set(e.id, {
+              titleEn: e.titleEn?.trim(),
+              titleBm: e.titleBm?.trim(),
+              summaryEn: e.summaryEn?.trim(),
+              summaryBm: e.summaryBm?.trim(),
+              entities: Array.isArray(e.entities) ? e.entities.slice(0, 5) : undefined,
+            });
+          }
+        }
+      }
+    } catch (err) {
+      markGeminiQuotaHit(err);
+      console.warn('Gemini ZH translation failed; falling back to direct EN/BM translator.');
+    }
   }
+
+  // Tier 2: Fast direct EN/BM fallback for any item still containing Chinese characters
+  const stillMissing = targets.filter((t) => {
+    const m = byId.get(t.id);
+    const enOk = m?.titleEn && !hasCjk(m.titleEn);
+    const bmOk = m?.titleBm && !hasCjk(m.titleBm);
+    return !enOk || !bmOk;
+  });
+
+  if (stillMissing.length > 0) {
+    await Promise.all(
+      stillMissing.map(async (t) => {
+        const prev = byId.get(t.id) ?? {};
+        const origSummary = hasCjk(t.summary) ? t.summary : '';
+        const [titleEn, titleBm, summaryEn, summaryBm] = await Promise.all([
+          prev.titleEn && !hasCjk(prev.titleEn)
+            ? Promise.resolve(prev.titleEn)
+            : translateTextViaPublicApi(t.titleOriginal, 'en'),
+          prev.titleBm && !hasCjk(prev.titleBm)
+            ? Promise.resolve(prev.titleBm)
+            : translateTextViaPublicApi(t.titleOriginal, 'ms'),
+          prev.summaryEn && !hasCjk(prev.summaryEn)
+            ? Promise.resolve(prev.summaryEn)
+            : origSummary
+              ? translateTextViaPublicApi(origSummary, 'en')
+              : Promise.resolve(''),
+          prev.summaryBm && !hasCjk(prev.summaryBm)
+            ? Promise.resolve(prev.summaryBm)
+            : origSummary
+              ? translateTextViaPublicApi(origSummary, 'ms')
+              : Promise.resolve(''),
+        ]);
+        byId.set(t.id, {
+          ...prev,
+          titleEn: titleEn || prev.titleEn,
+          titleBm: titleBm || prev.titleBm,
+          summaryEn: summaryEn || prev.summaryEn,
+          summaryBm: summaryBm || prev.summaryBm,
+        });
+      })
+    );
+  }
+
+  return items.map((it) => {
+    const match = byId.get(it.id);
+    if (!match) return it;
+    const nextEn = match.titleEn && !hasCjk(match.titleEn) ? match.titleEn : it.titleEn;
+    const nextBm = match.titleBm && !hasCjk(match.titleBm) ? match.titleBm : it.titleBm;
+    const nextSumEn = match.summaryEn && !hasCjk(match.summaryEn) ? match.summaryEn : it.summaryEn;
+    const nextSumBm = match.summaryBm && !hasCjk(match.summaryBm) ? match.summaryBm : it.summaryBm;
+    return {
+      ...it,
+      titleEn: nextEn,
+      titleBm: nextBm,
+      summary: nextSumEn || it.summary,
+      summaryEn: nextSumEn,
+      summaryBm: nextSumBm,
+      entities: match.entities?.length ? match.entities : it.entities,
+    };
+  });
 }
 
 function deduplicateAndCluster(items: NewsItem[]): NewsItem[] {
@@ -950,8 +1053,440 @@ async function createServer() {
 
       res.json(analysis);
     } catch (err) {
+      markGeminiQuotaHit(err);
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Unable to generate article deep dive.',
+      });
+    }
+  });
+
+  app.post('/api/translate', async (req: Request, res: Response) => {
+    try {
+      const rawItems = Array.isArray((req.body as { items?: unknown })?.items)
+        ? ((req.body as { items: Array<Record<string, unknown>> }).items).slice(0, 16)
+        : [];
+      if (rawItems.length === 0) {
+        res.json({ translations: [] });
+        return;
+      }
+
+      const translations = await Promise.all(
+        rawItems.map(async (it) => {
+          const id = typeof it.id === 'string' ? it.id : '';
+          const titleOriginal = typeof it.titleOriginal === 'string' ? it.titleOriginal.trim().slice(0, 380) : '';
+          const summaryOriginal = typeof it.summary === 'string' ? it.summary.trim().slice(0, 600) : '';
+          if (!id || !titleOriginal) return null;
+
+          const translateSummary = hasCjk(summaryOriginal);
+          const [titleEn, titleBm, summaryEn, summaryBm] = await Promise.all([
+            translateTextViaPublicApi(titleOriginal, 'en'),
+            translateTextViaPublicApi(titleOriginal, 'ms'),
+            translateSummary ? translateTextViaPublicApi(summaryOriginal, 'en') : Promise.resolve(''),
+            translateSummary ? translateTextViaPublicApi(summaryOriginal, 'ms') : Promise.resolve(''),
+          ]);
+
+          return {
+            id,
+            titleEn: titleEn || undefined,
+            titleBm: titleBm || undefined,
+            summaryEn: summaryEn || undefined,
+            summaryBm: summaryBm || undefined,
+          };
+        })
+      );
+
+      res.json({ translations: translations.filter(Boolean) });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Translation failed.',
+      });
+    }
+  });
+
+  app.post('/api/digest', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as {
+        items?: Array<Record<string, unknown>>;
+        language?: string;
+      };
+      const targetLang = body.language === 'BM' ? 'BM' : 'EN';
+      const incoming = Array.isArray(body.items) ? body.items.slice(0, 15) : [];
+
+      if (incoming.length === 0) {
+        res.status(400).json({ error: 'No stories available to summarize.' });
+        return;
+      }
+
+      const normalized = incoming
+        .map((r) => ({
+          title: typeof r.title === 'string' ? r.title.trim().slice(0, 260) : '',
+          summary: typeof r.summary === 'string' ? r.summary.trim().slice(0, 320) : '',
+          outlet: typeof r.outlet === 'string' ? r.outlet.trim().slice(0, 80) : 'Source',
+          url: safeUrl(r.url),
+          unverified: Boolean(r.unverified),
+        }))
+        .filter((x) => x.title);
+
+      if (normalized.length === 0) {
+        res.status(400).json({ error: 'No valid headlines to summarize.' });
+        return;
+      }
+
+      if (process.env.GEMINI_API_KEY && Date.now() >= geminiCooldownUntil) {
+        try {
+          const langNote =
+            targetLang === 'BM'
+              ? 'Write the headline and every bullet strictly in clear, neutral Bahasa Malaysia.'
+              : 'Write the headline and every bullet strictly in clear, neutral English.';
+
+          const interaction = await ai.interactions.create({
+            model: 'gemini-helium',
+            input: `Synthesize these Malaysian political news items into a crisp, neutral executive bullet-point digest (5 to 7 bullets maximum). ${langNote} Attribute each bullet to its source outlet and set unverified=true if it draws from an unverified social media item. Do not invent facts.\n\nItems:\n${JSON.stringify(normalized)}\n\nReturn strictly valid JSON in a \`\`\`json code block:\n{"headline":string,"bullets":[{"text":string,"outlet":string,"url":string,"unverified":boolean}]}`,
+            system_instruction:
+              'You are a neutral Malaysian civic news editor. Produce balanced, attributed bullet points with zero partisan framing.',
+            store: false,
+          });
+
+          const parsed = JSON.parse(extractJsonBlock(interaction.output_text ?? '{}')) as {
+            headline?: string;
+            bullets?: Array<Record<string, unknown>>;
+          };
+
+          const bullets = Array.isArray(parsed.bullets)
+            ? parsed.bullets
+                .filter((b) => b && typeof b.text === 'string' && b.text.trim())
+                .map((b) => ({
+                  text: String(b.text).trim().slice(0, 300),
+                  outlet: typeof b.outlet === 'string' && b.outlet.trim() ? b.outlet.trim().slice(0, 80) : 'Source',
+                  url: safeUrl(b.url) || undefined,
+                  unverified: Boolean(b.unverified),
+                }))
+                .slice(0, 7)
+            : [];
+
+          if (bullets.length > 0) {
+            res.json({
+              generatedAt: new Date().toISOString(),
+              language: targetLang,
+              headline:
+                typeof parsed.headline === 'string' && parsed.headline.trim()
+                  ? parsed.headline.trim()
+                  : targetLang === 'BM'
+                    ? 'Ringkasan Berita Utama'
+                    : 'Key Developments Digest',
+              bullets,
+              mode: 'ai',
+            });
+            return;
+          }
+        } catch (err) {
+          markGeminiQuotaHit(err);
+        }
+      }
+
+      // Deterministic extractive fallback (zero quota needed, fully attributed)
+      const fallbackBullets = normalized.slice(0, 7).map((item) => {
+        const snippet =
+          item.summary && !/headline captured from live rss/i.test(item.summary)
+            ? `${item.title} — ${item.summary.split(/(?<=[.!?])\s+/)[0].slice(0, 150)}`
+            : item.title;
+        return {
+          text: snippet,
+          outlet: item.outlet,
+          url: item.url || undefined,
+          unverified: item.unverified,
+        };
+      });
+
+      res.json({
+        generatedAt: new Date().toISOString(),
+        language: targetLang,
+        headline:
+          targetLang === 'BM'
+            ? `Ringkasan Pantas (${normalized.length} laporan)`
+            : `Quick Bullet Summary (${normalized.length} stories)`,
+        bullets: fallbackBullets,
+        note:
+          targetLang === 'BM'
+            ? 'Dijana terus daripada tajuk dan ringkasan yang dimuatkan.'
+            : 'Compiled directly from loaded headlines and translated summaries while AI quota resets.',
+        mode: 'extractive',
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to build digest.',
+      });
+    }
+  });
+
+  app.post('/api/article', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as {
+        url?: unknown;
+        language?: unknown;
+        translationTarget?: unknown;
+        paywalled?: unknown;
+      };
+      const initialUrl = safeUrl(body.url);
+      if (!initialUrl) {
+        res.status(400).json({ error: 'A valid public article URL is required.' });
+        return;
+      }
+      const sourceLang: NewsLanguage =
+        body.language === 'BM' || body.language === 'ZH' || body.language === 'EN'
+          ? body.language
+          : 'EN';
+      const targetLang: TranslationTarget = body.translationTarget === 'BM' ? 'BM' : 'EN';
+      const knownPaywalled = Boolean(body.paywalled) || isLikelyPaywalled(initialUrl);
+
+      if (knownPaywalled) {
+        res.json({
+          url: initialUrl,
+          language: sourceLang,
+          paywalled: true,
+          paywallMessage:
+            'This publisher restricts full articles behind a subscription paywall. PantauMY does not bypass paywalls — use "Open on Publisher" to read with your subscription, or click "Deep Dive" for open-access corroboration.',
+          paragraphs: [],
+          wordCount: 0,
+          fetchedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      // Fetch with manual redirect validation to prevent SSRF bypasses
+      let currentUrl = initialUrl;
+      let html = '';
+      let finalStatus = 0;
+
+      for (let hop = 0; hop < 4; hop += 1) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          const response = await fetch(currentUrl, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: controller.signal,
+            headers: {
+              'User-Agent': 'PantauMY-CivicReader/1.0 (+https://pantaumy.local)',
+              Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+              'Accept-Language': 'en-MY,ms-MY,zh-CN;q=0.8,en;q=0.7',
+            },
+          });
+          finalStatus = response.status;
+          if (response.status >= 300 && response.status < 400) {
+            const loc = response.headers.get('location');
+            if (!loc) break;
+            const resolved = safeUrl(new URL(loc, currentUrl).toString());
+            if (!resolved) {
+              res.status(400).json({ error: 'Article redirect points to an unsupported address.' });
+              return;
+            }
+            if (isLikelyPaywalled(resolved)) {
+              res.json({
+                url: resolved,
+                language: sourceLang,
+                paywalled: true,
+                paywallMessage:
+                  'This article redirects to a subscriber paywall. Open the source directly to read with your account.',
+                paragraphs: [],
+                wordCount: 0,
+                fetchedAt: new Date().toISOString(),
+              });
+              return;
+            }
+            currentUrl = resolved;
+            continue;
+          }
+          if (!response.ok) {
+            res.status(502).json({
+              error: `Publisher returned HTTP ${response.status}. Use "Open Source" to view it directly.`,
+            });
+            return;
+          }
+          const ct = (response.headers.get('content-type') || '').toLowerCase();
+          if (!ct.includes('text/html') && !ct.includes('application/xhtml+xml')) {
+            res.status(422).json({
+              error: 'This link is not an HTML article page (for example a PDF Hansard). Use "Open Source" to view it.',
+            });
+            return;
+          }
+          const rawText = await response.text();
+          html = rawText.slice(0, 1_500_000);
+          break;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      if (!html) {
+        res.status(502).json({
+          error: `Could not retrieve article HTML (${finalStatus || 'no response'}). Use "Open Source" to read on the publisher site.`,
+        });
+        return;
+      }
+
+      // Detect paywall indicators in schema.org / page metadata
+      const lowerHtml = html.toLowerCase();
+      const htmlPaywalled =
+        /"isaccessibleforfree"\s*:\s*(?:false|"false")/i.test(html) ||
+        /class=["'][^"']*paywall-gate|data-paywall=["']true["']/i.test(html) ||
+        lowerHtml.includes('for subscribers only') && lowerHtml.includes('subscribe now');
+
+      // Prefer <article>, then <main>, else <body>
+      const cleaned = html
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/<(script|style|noscript|svg|iframe|form|nav|header|footer|aside|figure|figcaption|button)[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+
+      const articleMatch = cleaned.match(/<article[^>]*>([\s\S]*?)<\/article>/i);
+      const mainMatch = cleaned.match(/<main[^>]*>([\s\S]*?)<\/main>/i);
+      const scopeHtml = articleMatch?.[1] || mainMatch?.[1] || cleaned;
+
+      const rawParas = Array.from(scopeHtml.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi))
+        .map((m) => stripHtml(m[1]))
+        .filter((text) => {
+          if (text.length < 40) return false;
+          if (/cookie|copyright|all rights reserved|subscribe to our newsletter|follow us on|terms of service|privacy policy|read also:|baca juga:|advertisement|sponsored content|sign in to continue/i.test(text)) {
+            return false;
+          }
+          return true;
+        });
+
+      // Deduplicate identical paragraphs
+      const seen = new Set<string>();
+      const uniqueParas: string[] = [];
+      for (const p of rawParas) {
+        const key = p.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        uniqueParas.push(p);
+        if (uniqueParas.length >= 28) break;
+      }
+
+      if (htmlPaywalled) {
+        res.json({
+          url: currentUrl,
+          language: sourceLang,
+          paywalled: true,
+          paywallMessage:
+            'This page signals subscriber-only access. Showing only the public lead snippet below; click "Open on Publisher" to read the full article.',
+          paragraphs: uniqueParas.slice(0, 2),
+          wordCount: uniqueParas.slice(0, 2).join(' ').split(/\s+/).filter(Boolean).length,
+          fetchedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      if (uniqueParas.length === 0) {
+        res.status(422).json({
+          error: 'This site loads article text dynamically via JavaScript. Click "Open Source" to read the full story directly.',
+        });
+        return;
+      }
+
+      let finalParagraphs = uniqueParas;
+      let originalParagraphs: string[] | undefined;
+      let translatedTo: TranslationTarget | undefined;
+
+      const isZhArticle = sourceLang === 'ZH' || hasCjk(uniqueParas.slice(0, 3).join(' '));
+      if (isZhArticle) {
+        originalParagraphs = uniqueParas;
+        const tl = targetLang === 'BM' ? 'ms' : 'en';
+        const translated = await Promise.all(
+          uniqueParas.slice(0, 14).map(async (p) => (await translateTextViaPublicApi(p, tl)) || p)
+        );
+        finalParagraphs = translated;
+        translatedTo = targetLang;
+      }
+
+      const wordCount = finalParagraphs.join(' ').split(/\s+/).filter(Boolean).length;
+      res.json({
+        url: currentUrl,
+        language: isZhArticle ? 'ZH' : sourceLang,
+        translatedTo,
+        paywalled: false,
+        paragraphs: finalParagraphs,
+        originalParagraphs,
+        wordCount,
+        fetchedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Timed out while loading the publisher page. Use "Open Source" instead.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to extract article text.';
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  app.post('/api/parliament', async (req: Request, res: Response) => {
+    try {
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(500).json({ error: 'Server Gemini API key is not configured.' });
+        return;
+      }
+      const asOfDate =
+        typeof (req.body as { asOfDate?: unknown })?.asOfDate === 'string'
+          ? (req.body as { asOfDate: string }).asOfDate.slice(0, 20)
+          : '2026-12-28';
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Check the latest publicly reported seat composition and political realignments in Malaysia's 15th Parliament (Dewan Rakyat, 222 seats) as of today, noting any developments since ${asOfDate}. Include Government, Confidence & Supply, Opposition, and Vacant seat counts if reported, and list up to 4 concise, neutral, attributed developments.\n\nReturn strictly valid JSON in a \`\`\`json code block:\n{"summary":string,"reportedCounts":{"government":number|null,"confidenceAndSupply":number|null,"opposition":number|null,"vacant":number|null},"latestDevelopments":[{"date":string,"note":string}]}`,
+        system_instruction:
+          'You are an impartial Malaysian parliamentary researcher. Report only verifiable facts from public sources without partisan bias or speculation.',
+        tools: [{ type: 'google_search' }],
+        store: false,
+      });
+
+      const citations = collectCitations(
+        interaction as unknown as { steps?: Array<Record<string, unknown>> }
+      );
+      const rawText = interaction.output_text ?? '';
+      let parsed: {
+        summary?: unknown;
+        reportedCounts?: Record<string, unknown>;
+        latestDevelopments?: unknown;
+      } = {};
+      try {
+        parsed = JSON.parse(extractJsonBlock(rawText));
+      } catch {
+        parsed = {
+          summary: rawText.replace(/```[\s\S]*?```/g, '').trim().slice(0, 480) || 'No newer changes reported.',
+          latestDevelopments: [],
+        };
+      }
+
+      const toNum = (v: unknown): number | undefined =>
+        typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 222 ? Math.round(v) : undefined;
+
+      res.json({
+        checkedAt: new Date().toISOString(),
+        summary:
+          typeof parsed.summary === 'string' && parsed.summary.trim()
+            ? parsed.summary.trim()
+            : 'Checked recent public reporting on the Dewan Rakyat composition.',
+        reportedCounts: {
+          government: toNum(parsed.reportedCounts?.government),
+          confidenceAndSupply: toNum(parsed.reportedCounts?.confidenceAndSupply),
+          opposition: toNum(parsed.reportedCounts?.opposition),
+          vacant: toNum(parsed.reportedCounts?.vacant),
+        },
+        latestDevelopments: Array.isArray(parsed.latestDevelopments)
+          ? parsed.latestDevelopments
+              .filter(
+                (d): d is { date: string; note: string } =>
+                  Boolean(d && typeof d.date === 'string' && typeof d.note === 'string')
+              )
+              .map((d) => ({ date: d.date.trim().slice(0, 24), note: d.note.trim().slice(0, 280) }))
+              .slice(0, 5)
+          : [],
+        citations: citations.slice(0, 6),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to check Parliament updates right now.',
       });
     }
   });

@@ -2,19 +2,21 @@ import React, { useEffect, useState } from 'react';
 import {
   Bookmark,
   BookmarkCheck,
+  BookOpen,
   ExternalLink,
   FileSearch,
   Layers,
   Loader2,
   X,
 } from 'lucide-react';
-import type { DeepDiveAnalysis, NewsItem, TranslationTarget } from '../types';
+import type { ArticleFullTextResponse, DeepDiveAnalysis, NewsItem, TranslationTarget } from '../types';
 import {
   formatDisplayDate,
   formatSourceGroupLabel,
   getDisplaySummary,
   getDisplayTitle,
   sanitizeHttpUrl,
+  splitIntoBulletPoints,
 } from '../lib/exports';
 
 interface ArticleReaderProps {
@@ -26,6 +28,10 @@ interface ArticleReaderProps {
   deepDive: DeepDiveAnalysis | null;
   isDeepDiving: boolean;
   deepDiveError: string | null;
+  fullText: ArticleFullTextResponse | null;
+  isLoadingFullText: boolean;
+  fullTextError: string | null;
+  onReadFullText: (item: NewsItem) => void;
   onSelectRelated: (item: NewsItem) => void;
   onToggleBookmark: (item: NewsItem) => void;
   onSaveNote: (item: NewsItem, note: string) => void;
@@ -42,6 +48,10 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
   deepDive,
   isDeepDiving,
   deepDiveError,
+  fullText,
+  isLoadingFullText,
+  fullTextError,
+  onReadFullText,
   onSelectRelated,
   onToggleBookmark,
   onSaveNote,
@@ -50,10 +60,12 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 }) => {
   const [noteDraft, setNoteDraft] = useState(bookmarkNote);
   const [editingNote, setEditingNote] = useState(false);
+  const [showOriginalZh, setShowOriginalZh] = useState(false);
 
   useEffect(() => {
     setNoteDraft(bookmarkNote);
     setEditingNote(false);
+    setShowOriginalZh(false);
   }, [item?.id, bookmarkNote]);
 
   if (!item) {
@@ -69,14 +81,15 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 
   const displayTitle = getDisplayTitle(item, zhTarget);
   const displaySummary = getDisplaySummary(item, zhTarget);
+  const summaryBullets = splitIntoBulletPoints(displaySummary, 4);
   const isTranslatedChinese = item.language === 'ZH' && displayTitle !== item.titleOriginal;
   const safeItemUrl = sanitizeHttpUrl(item.url);
 
   const content = (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full min-h-0 min-w-0">
       {/* Header metadata row */}
-      <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#202020]/12">
-        <div className="text-xs text-[#575757] flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono">
+      <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#202020]/12 shrink-0">
+        <div className="text-xs text-[#575757] flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono min-w-0">
           <span className="font-semibold text-[#202020] font-sans">{item.outlet}</span>
           <span aria-hidden="true">·</span>
           <span>{item.language}</span>
@@ -98,7 +111,7 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto py-5 space-y-5">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain py-5 pr-1 space-y-5 break-words">
         <div>
           <h2 className="text-2xl font-semibold text-[#202020] leading-[1.15] tracking-[-0.02em]">
             {displayTitle}
@@ -131,9 +144,17 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
           )}
         </div>
 
-        <p className="text-base text-[#3a3a3a] leading-relaxed max-w-[68ch]">
-          {displaySummary}
-        </p>
+        {summaryBullets.length > 1 ? (
+          <ul className="space-y-1.5 text-[15px] text-[#3a3a3a] leading-relaxed list-disc pl-5 max-w-[68ch]">
+            {summaryBullets.map((point, idx) => (
+              <li key={idx}>{point}</li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-base text-[#3a3a3a] leading-relaxed max-w-[68ch]">
+            {displaySummary}
+          </p>
+        )}
 
         {/* Unboxed Metadata */}
         <div className="text-xs text-[#575757] space-y-1.5 pt-3 border-t border-[#202020]/10">
@@ -154,17 +175,33 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
         </div>
 
         {/* Pill Action Row — Dark CTA keeps orange stamp rare */}
-        <div className="flex flex-wrap items-center gap-2 pt-1">
+        <div className="flex flex-wrap items-center gap-2 pt-1 min-w-0">
+          {safeItemUrl && (
+            <button
+              type="button"
+              onClick={() => onReadFullText(item)}
+              disabled={isLoadingFullText}
+              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 rounded-full bg-[#202020] text-[#fcfcfc] text-xs sm:text-sm font-semibold hover:bg-black disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            >
+              {isLoadingFullText ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+              ) : (
+                <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{isLoadingFullText ? 'Loading…' : fullText ? 'Reload Text' : 'Read Full Text'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onRunDeepDive(item)}
             disabled={isDeepDiving}
-            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 rounded-full bg-[#202020] text-[#fcfcfc] text-sm font-semibold hover:bg-black disabled:opacity-60 transition-colors"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 rounded-full border border-[#202020] bg-white text-[#202020] text-xs sm:text-sm font-semibold hover:bg-[#f3f0e8] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
           >
             {isDeepDiving ? (
-              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
             ) : (
-              <FileSearch className="w-4 h-4" aria-hidden="true" />
+              <FileSearch className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             )}
             <span>{isDeepDiving ? 'Analyzing…' : 'Deep Dive'}</span>
           </button>
@@ -172,13 +209,13 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
           <button
             type="button"
             onClick={() => onToggleBookmark(item)}
-            className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-full border text-sm font-semibold transition-colors ${
+            className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 rounded-full border text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
               isBookmarked
                 ? 'border-[#202020] bg-[#f3f0e8] text-[#202020]'
                 : 'border-[#202020]/20 bg-white text-[#202020] hover:border-[#202020]'
             }`}
           >
-            {isBookmarked ? <BookmarkCheck className="w-4 h-4 text-[#2b9a66]" /> : <Bookmark className="w-4 h-4" />}
+            {isBookmarked ? <BookmarkCheck className="w-3.5 h-3.5 text-[#2b9a66] shrink-0" /> : <Bookmark className="w-3.5 h-3.5 shrink-0" />}
             <span>{isBookmarked ? 'Saved' : 'Save'}</span>
           </button>
 
@@ -187,13 +224,73 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
               href={safeItemUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-full border border-[#202020]/20 bg-white text-sm font-semibold text-[#202020] hover:border-[#202020] transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 rounded-full border border-[#202020]/20 bg-white text-xs sm:text-sm font-semibold text-[#202020] hover:border-[#202020] transition-colors whitespace-nowrap shrink-0"
             >
-              <span>Open Source</span>
-              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{item.paywalled || fullText?.paywalled ? 'Open Publisher' : 'Open Source'}</span>
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             </a>
           )}
         </div>
+
+        {/* Full Article Reader Error */}
+        {fullTextError && (
+          <div className="rounded-[10px] bg-[#f3f0e8] border border-[#ea2804]/40 px-4 py-3 text-xs text-[#202020]">
+            {fullTextError}
+          </div>
+        )}
+
+        {/* Extracted Full Open-Access Article Text */}
+        {fullText && (
+          <section className="rounded-[10px] bg-[#f9f7f3] border border-[#202020]/15 min-w-0 max-w-full">
+            <div className="px-4 py-2.5 bg-[#f3f0e8] border-b border-[#202020]/12 rounded-t-[10px] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="font-mono text-[#3a3a3a] min-w-0">
+                {fullText.paywalled
+                  ? 'Subscriber-only article'
+                  : `Full Text · ${fullText.wordCount} words${fullText.translatedTo ? ` · ZH→${fullText.translatedTo}` : ''}`}
+              </div>
+              {fullText.originalParagraphs && fullText.originalParagraphs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowOriginalZh((v) => !v)}
+                  className="text-xs font-semibold text-[#ea2804] hover:underline whitespace-nowrap shrink-0"
+                >
+                  {showOriginalZh ? `Show ${fullText.translatedTo ?? zhTarget}` : 'Show Original ZH'}
+                </button>
+              )}
+            </div>
+
+            <div className="p-4 space-y-3.5 min-w-0">
+              {fullText.paywallMessage && (
+                <p className="text-xs text-[#3a3a3a] bg-white border border-[#202020]/12 rounded-[8px] px-3.5 py-2.5 leading-relaxed break-words">
+                  {fullText.paywallMessage}
+                </p>
+              )}
+
+              {(showOriginalZh && fullText.originalParagraphs ? fullText.originalParagraphs : fullText.paragraphs).map(
+                (para, idx) => (
+                  <p key={idx} className="text-[14px] sm:text-[15px] text-[#202020] leading-[1.7] break-words">
+                    {para}
+                  </p>
+                )
+              )}
+
+              {safeItemUrl && (
+                <div className="pt-3 border-t border-[#202020]/10 flex flex-wrap items-center justify-between gap-2 text-xs text-[#575757] min-w-0">
+                  <span className="truncate">Source: {item.outlet}</span>
+                  <a
+                    href={safeItemUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-[#ea2804] hover:underline whitespace-nowrap shrink-0"
+                  >
+                    <span>Read original</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  </a>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
 
         {/* Research Note Editor (when bookmarked) */}
         {isBookmarked && (
@@ -441,7 +538,11 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
   );
 
   return (
-    <div className="bg-white border border-[#202020]/12 rounded-[10px] p-5 sm:p-6 h-full max-h-[82vh] lg:max-h-[calc(100vh-140px)] flex flex-col">
+    <div
+      className={`bg-white border border-[#202020]/12 rounded-[10px] p-4 sm:p-6 flex flex-col min-h-0 min-w-0 overflow-hidden ${
+        onCloseMobile ? 'h-full max-h-full' : 'lg:max-h-[calc(100vh-110px)]'
+      }`}
+    >
       {content}
     </div>
   );
