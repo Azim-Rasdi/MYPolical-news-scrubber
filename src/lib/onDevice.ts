@@ -34,7 +34,7 @@ async function get(url: string, accept: string): Promise<Page> {
   });
 }
 
-async function download(url: string, accept: string): Promise<unknown> {
+export async function download(url: string, accept: string): Promise<unknown> {
   const res = await get(url, accept);
   if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
   return res.data;

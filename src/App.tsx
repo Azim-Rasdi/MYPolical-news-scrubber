@@ -28,6 +28,7 @@ import { TimelineSwimlane } from './components/TimelineSwimlane';
 import { ModalOverlay } from './components/ModalOverlay';
 import { HEADLINES_ONLY, postJson } from './lib/api';
 import { useBackButton } from './lib/backButton';
+import { UpdateBanner, VersionLine, useAppUpdates } from './components/AppUpdates';
 import {
   buildMarkdownBriefing,
   formatDisplayDate,
@@ -158,6 +159,7 @@ const SOURCE_TOGGLES: Array<{ id: SourceGroup; label: string; dot: string }> = [
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('feed');
   useBackButton(() => setActiveTab('feed'), activeTab !== 'feed');
+  const appUpdates = useAppUpdates();
 
   // News & Timeline state
   const [items, setItems] = useState<NewsItem[]>([]);
@@ -989,6 +991,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-[#f9f7f3] text-[#202020] pb-[calc(4rem+env(safe-area-inset-bottom,0px))] md:pb-0">
       <OfflineBanner />
+      <UpdateBanner update={appUpdates.update} dismiss={appUpdates.dismiss} />
 
       {/* Top Bar: 3 zones (Wordmark — 4 Nav Links — 1 Primary Orange Pill CTA) */}
       <header className="sticky top-0 z-30 bg-[#f9f7f3]/95 backdrop-blur-md border-b border-[#202020]/12 pt-safe">
@@ -1666,6 +1669,7 @@ export default function App() {
           </div>
           <div className="pt-6 border-t border-white/15 flex flex-wrap items-center justify-between gap-3 text-xs text-[#fcfcfc]/60 font-mono">
             <span>PantauMY Civic Monitor</span>
+            <VersionLine status={appUpdates.status} check={appUpdates.check} />
             <span>Paywalls respected · Social context tagged unverified</span>
           </div>
         </div>

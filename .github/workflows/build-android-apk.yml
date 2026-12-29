@@ -26,6 +26,12 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Set the app version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: node scripts/set-version.ts
+
       - name: Setup Java 21 (Temurin)
         uses: actions/setup-java@v4
         with:
@@ -56,6 +62,7 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          sed -i -E "s/versionCode [0-9]+/versionCode $APP_VERSION_CODE/; s/versionName \"[^\"]*\"/versionName \"$VITE_APP_VERSION\"/" android/app/build.gradle
 
       - name: Build Android release APK
         working-directory: android-capacitor/android
@@ -94,6 +101,7 @@ jobs:
 
           "$tools/aapt2" dump badging PantauMY.apk > badging.txt
           head -1 badging.txt
+          grep -q "versionCode='$APP_VERSION_CODE' versionName='$VITE_APP_VERSION'" badging.txt
           if grep -q application-debuggable badging.txt; then
             echo "::error::This is a debug app."
             exit 1

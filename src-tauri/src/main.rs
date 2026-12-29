@@ -137,6 +137,20 @@ async fn http_get(
     net::get(&client, &url, &accept, &user_agent).await
 }
 
+const DOWNLOADS: &str = "https://github.com/Azim-Rasdi/MYPolical-news-scrubber/releases/download/";
+
+/// Opens a new version's download in the user's browser. Nothing else can be opened this way.
+#[tauri::command]
+fn open_download(url: String) -> Result<(), String> {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "._-/".contains(c);
+    match url.strip_prefix(DOWNLOADS) {
+        Some(file) if file.chars().all(safe) && !file.contains("..") => {
+            open::that_detached(&url).map_err(|e| e.to_string())
+        }
+        _ => Err("Not a PantauMY download.".to_string()),
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(net::client().expect("could not set up downloads"))
@@ -144,7 +158,8 @@ fn main() {
             get_db_status,
             load_local_db,
             save_local_db,
-            http_get
+            http_get,
+            open_download
         ])
         .run(tauri::generate_context!())
         .expect("error while running PantauMY desktop application");
