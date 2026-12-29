@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowUpRight, ExternalLink, RefreshCw, Search, X } from 'lucide-react';
 import { DEWAN_RAKYAT_BASELINE } from '../data/dewanRakyat';
+import { postJson } from '../lib/api';
 import { sanitizeHttpUrl } from '../lib/exports';
 import type {
   ParliamentBloc,
@@ -83,20 +84,21 @@ export const ParliamentView: React.FC<ParliamentViewProps> = ({ onSearchNewsForP
     return Array.from(map.values());
   }, [snapshot.coalitions]);
 
+  // "Perikatan Nasional (PN)" and "Barisan Nasional (Opposition)" become PN and BN.
+  const oppositionBreakdown = coalitionRollup
+    .filter((c) => c.bloc === 'opposition')
+    .map((c) => `${c.coalition.replace(/\s*\(.*\)/, '').split(' ').map((w) => w[0]).join('')} (${c.seats})`)
+    .join(' · ');
+
   const handleCheckLiveUpdates = async () => {
     setIsCheckingLive(true);
     setLiveError(null);
     try {
-      const res = await fetch('/api/parliament', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ asOfDate: snapshot.asOfDate }),
-      });
-      if (!res.ok) {
-        const payload = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(payload.error || `Request failed (${res.status})`);
-      }
-      const data = (await res.json()) as ParliamentLiveCheck;
+      const data = await postJson<ParliamentLiveCheck>(
+        '/api/parliament',
+        { asOfDate: snapshot.asOfDate },
+        'Request failed'
+      );
       setLiveCheck(data);
     } catch (err) {
       setLiveError(err instanceof Error ? err.message : 'Unable to check for Parliament updates right now.');
@@ -132,7 +134,7 @@ export const ParliamentView: React.FC<ParliamentViewProps> = ({ onSearchNewsForP
           <div className="mt-1 text-3xl sm:text-4xl font-bold tabular-nums tracking-[-0.03em] text-[#202020]">
             {snapshot.oppositionTotal}
           </div>
-          <div className="mt-1 text-xs text-[#575757]">PN (62) · BN (26)</div>
+          <div className="mt-1 text-xs text-[#575757]">{oppositionBreakdown}</div>
         </div>
 
         <div className="bg-[#f3f0e8] border border-[#202020]/12 rounded-[10px] px-4 sm:px-5 py-4">
@@ -143,7 +145,7 @@ export const ParliamentView: React.FC<ParliamentViewProps> = ({ onSearchNewsForP
               / {snapshot.simpleMajorityFilled} needed
             </span>
           </div>
-          <div className="mt-1 text-xs text-[#575757]">218 active of 222 seats</div>
+          <div className="mt-1 text-xs text-[#575757]">{snapshot.filledSeats} active of {snapshot.totalSeats} seats</div>
         </div>
       </section>
 
@@ -346,7 +348,17 @@ export const ParliamentView: React.FC<ParliamentViewProps> = ({ onSearchNewsForP
                             aria-hidden="true"
                           />
                           <div className="min-w-0">
-                            <div className="font-semibold text-[#202020]">{party.shortName}</div>
+                            <button
+                              type="button"
+                              aria-pressed={isSelected}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedPartyId(isSelected ? null : party.id);
+                              }}
+                              className="font-semibold text-[#202020] text-left"
+                            >
+                              {party.shortName}
+                            </button>
                             <div className="text-xs text-[#646464]">{party.fullName}</div>
                           </div>
                         </div>

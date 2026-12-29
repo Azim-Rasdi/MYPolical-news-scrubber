@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Address of the deployed server, set under Settings > Secrets and variables > Actions > Variables.
+  VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
@@ -35,7 +39,7 @@ jobs:
 
       - name: Install root dependencies and build web bundle
         run: |
-          npm install
+          npx --yes bun@1.4.5 install --frozen-lockfile
           npm run build
 
       - name: Install Capacitor dependencies and sync Android project

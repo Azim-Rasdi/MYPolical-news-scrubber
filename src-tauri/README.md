@@ -50,3 +50,7 @@ tauri dev
 
 - **Google Drive**: Use the **Save to Drive / Load from Drive** controls inside the **Saved** tab to sync `pantaumy-local-db.json` directly across Windows and Android via Google Drive API.
 - **OneDrive**: On Windows, Tauri writes directly to `%OneDrive%\PantauMY\pantaumy-local-db.json`. On Android, use **Export DB JSON** / **Import DB JSON** in the **Saved** tab to pick that same file from the OneDrive app.
+
+## Server address
+
+The installed app has no server of its own. Set `VITE_API_BASE_URL` to your deployed PantauMY server when building, or add it as a GitHub Actions repository variable for the GitHub build. Without it the app cannot load live news.

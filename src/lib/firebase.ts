@@ -11,7 +11,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDocFromServer,
   getDocs,
   getFirestore,
   limit,
@@ -31,14 +30,11 @@ import type {
   SourceGroup,
   WatchlistRecord,
 } from '../types';
+import type { PortableDatabase } from './driveSync';
 import { sanitizeHttpUrl } from './exports';
 
 const app = initializeApp(firebaseConfig);
-const configuredDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
-export const db = getFirestore(
-  app,
-  configuredDatabaseId || 'ai-studio-3794bbb0-100b-4867-a972-befc58225608'
-);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.file'];
@@ -62,53 +58,11 @@ export enum OperationType {
   WRITE = 'write',
 }
 
-interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
-}
-
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
-}
-
-export async function testFirestoreConnection(): Promise<void> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
+  // The path holds the user's id, so log only the collection.
+  const collectionName = path?.split('/')[2] ?? 'unknown';
+  console.error(`Firestore ${operationType} failed (${collectionName}):`, error);
+  throw new Error('Unable to reach your cloud archive. Please try again.');
 }
 
 export function subscribeToAuth(cb: (user: User | null) => void): () => void {
@@ -290,9 +244,9 @@ export async function fetchUserWatchlists(uid: string): Promise<WatchlistRecord[
 
 export async function saveUserWatchlist(
   uid: string,
-  input: { name: string; query: string; sourceGroups: SourceGroup[]; languages: NewsLanguage[] }
+  input: { id?: string; name: string; query: string; sourceGroups: SourceGroup[]; languages: NewsLanguage[] }
 ): Promise<WatchlistRecord> {
-  const docId = safeId(`wl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+  const docId = safeId(input.id ?? `wl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
   const path = `users/${uid}/watchlists/${docId}`;
   const groups = (input.sourceGroups.length ? input.sourceGroups : ['en_bm_media']).slice(0, 4) as SourceGroup[];
   const langs = (input.languages.length ? input.languages : ['EN']).slice(0, 3) as NewsLanguage[];
@@ -372,9 +326,9 @@ export async function fetchUserSnapshots(uid: string): Promise<SnapshotRecord[]>
 
 export async function saveUserSnapshot(
   uid: string,
-  input: { title: string; dateRangeStart: string; dateRangeEnd: string; itemCount: number; summaryMarkdown: string }
+  input: { id?: string; title: string; dateRangeStart: string; dateRangeEnd: string; itemCount: number; summaryMarkdown: string }
 ): Promise<SnapshotRecord> {
-  const docId = safeId(`sn_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+  const docId = safeId(input.id ?? `sn_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
   const path = `users/${uid}/snapshots/${docId}`;
   const md = input.summaryMarkdown.slice(0, 12000);
   try {
@@ -409,4 +363,64 @@ export async function removeUserSnapshot(uid: string, snapshotId: string): Promi
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export interface ImportedRecords {
+  bookmarks: BookmarkRecord[];
+  watchlists: WatchlistRecord[];
+  snapshots: SnapshotRecord[];
+  failed: number;
+}
+
+/** Adds records from a database file that the cloud archive does not have yet. Never overwrites or deletes. */
+export async function importUserRecords(uid: string, data: PortableDatabase): Promise<ImportedRecords> {
+  const missing = async <T extends { id: string }>(name: string, records: T[]): Promise<T[]> => {
+    try {
+      const existing = new Set((await getDocs(collection(db, 'users', uid, name))).docs.map((d) => d.id));
+      return records.filter((r) => {
+        const id = safeId(r.id);
+        if (existing.has(id)) return false;
+        existing.add(id); // skip duplicates inside the file too
+        return true;
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, `users/${uid}/${name}`);
+    }
+  };
+
+  const [bookmarks, watchlists, snapshots] = await Promise.all([
+    missing('bookmarks', data.bookmarks.map((b) => ({ ...b, id: b.newsId }))),
+    missing('watchlists', data.watchlists),
+    missing('snapshots', data.snapshots),
+  ]);
+
+  let failed = 0;
+  const settle = async <T>(saves: Array<Promise<T>>): Promise<T[]> =>
+    (await Promise.allSettled(saves)).flatMap((r) => {
+      if (r.status === 'fulfilled') return [r.value];
+      failed += 1;
+      return [];
+    });
+
+  const saved = {
+    bookmarks: await settle(
+      bookmarks.map((b) =>
+        saveUserBookmark(
+          uid,
+          {
+            ...b,
+            titleOriginal: b.titleOriginal || b.titleEn,
+            titleEn: b.titleEn || b.titleOriginal,
+            outlet: b.outlet || 'Source',
+            entities: [],
+            ingestionMethod: 'rss',
+          },
+          b.note
+        )
+      )
+    ),
+    watchlists: await settle(watchlists.map((w) => saveUserWatchlist(uid, w))),
+    snapshots: await settle(snapshots.map((s) => saveUserSnapshot(uid, s))),
+  };
+  return { ...saved, failed };
 }

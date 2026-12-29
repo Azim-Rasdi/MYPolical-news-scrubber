@@ -40,6 +40,17 @@ service cloud.firestore {
       return val is string && (val == 'EN' || val == 'BM' || val == 'ZH');
     }
 
+    // Rules have no loops, so check each of the (at most 8) positions.
+    function isStringAt(items, i) {
+      return items.size() <= i || items[i] is string;
+    }
+
+    function isValidTopics(items) {
+      return items is list && items.size() <= 8 &&
+        isStringAt(items, 0) && isStringAt(items, 1) && isStringAt(items, 2) && isStringAt(items, 3) &&
+        isStringAt(items, 4) && isStringAt(items, 5) && isStringAt(items, 6) && isStringAt(items, 7);
+    }
+
     function isValidBookmark(data, userId) {
       let hasRequired = data.keys().hasAll([
         'ownerId', 'newsId', 'titleOriginal', 'titleEn', 'summary',
@@ -52,7 +63,7 @@ service cloud.firestore {
         'topics', 'note', 'createdAt', 'updatedAt'
       ]);
       let noteOk = !('note' in data) || (data.note is string && data.note.size() <= 1000);
-      let topicsOk = data.topics is list && data.topics.size() <= 8 && (data.topics.size() == 0 || data.topics[0] is string);
+      let topicsOk = isValidTopics(data.topics);
       return hasRequired && hasOnlyAllowed &&
         data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId &&
         isValidId(data.newsId) &&

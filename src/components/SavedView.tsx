@@ -12,6 +12,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { ModalOverlay } from './ModalOverlay';
 import type {
   BookmarkRecord,
   NewsItem,
@@ -451,7 +452,7 @@ export const SavedView: React.FC<SavedViewProps> = ({
                     type="button"
                     onClick={() =>
                       downloadTextFile(
-                        `${sn.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.md`,
+                        `${sn.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '') || 'snapshot'}.md`,
                         sn.summaryMarkdown,
                         'text/markdown;charset=utf-8'
                       )
@@ -496,11 +497,10 @@ export const SavedView: React.FC<SavedViewProps> = ({
 
       {/* Mandatory Confirmation Modal for Google Drive Mutations */}
       {confirmAction && (
-        <div
+        <ModalOverlay
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#202020]/55 backdrop-blur-[2px] p-0 sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="drive-confirm-title"
+          labelledBy="drive-confirm-title"
+          onClose={() => setConfirmAction(null)}
         >
           <div className="w-full sm:max-w-sm bg-[#f9f7f3] rounded-t-[16px] sm:rounded-[16px] border border-[#202020]/15 p-6 pb-safe space-y-5">
             <div>
@@ -512,7 +512,7 @@ export const SavedView: React.FC<SavedViewProps> = ({
               <p className="mt-2 text-sm text-[#575757] leading-relaxed">
                 {confirmAction === 'save_drive'
                   ? `This will ${driveMeta ? 'overwrite' : 'create'} "${PORTABLE_DB_FILENAME}" in your Google Drive with ${bookmarks.length} saved stories, ${watchlists.length} watchlists, and ${snapshots.length} snapshots.`
-                  : `This will replace your current local view with the saved contents of "${PORTABLE_DB_FILENAME}" from Google Drive.`}
+                  : `Records in "${PORTABLE_DB_FILENAME}" that are missing from your cloud archive will be added to it. Nothing you already have is changed or deleted.`}
               </p>
             </div>
             <div className="flex items-center justify-end gap-2">
@@ -537,7 +537,7 @@ export const SavedView: React.FC<SavedViewProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

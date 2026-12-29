@@ -7,7 +7,7 @@
 4. All writes require a verified Google email (`request.auth.token.email_verified == true`).
 5. `ownerId` and `createdAt` are immutable after creation; `createdAt` and `updatedAt` must equal `request.time`.
 6. No shadow/ghost fields are allowed on create (`keys().hasOnly(...)`) or update (`diff(existing()).affectedKeys().hasOnly(...)`).
-7. All arrays are strictly size-bounded (`topics <= 8`, `sourceGroups <= 3`, `languages <= 3`) with first-element type checks when non-empty.
+7. All arrays are strictly size-bounded (`topics <= 8`, `sourceGroups <= 4`, `languages <= 3`) with type checks on every element.
 8. Default deny catches all other paths including `/test/connection`.
 
 ## 2. Dirty Dozen Attack Payloads (Expected: PERMISSION_DENIED)

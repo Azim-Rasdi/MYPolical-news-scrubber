@@ -86,3 +86,16 @@ export async function fetchPublic(url: string, init: Omit<RequestInit, 'dispatch
   if (!safeUrl(url)) throw new Error('Address is not public.');
   return undiciFetch(url, { ...init, redirect: 'manual', dispatcher: publicAgent });
 }
+
+/** Like fetchPublic, but follows redirects and validates every hop. */
+export async function fetchPublicFollowing(url: string, init: Parameters<typeof fetchPublic>[1] = {}, maxHops = 4): Promise<Response> {
+  let current = url;
+  for (let hop = 0; hop <= maxHops; hop += 1) {
+    const response = await fetchPublic(current, init);
+    const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+    if (!location) return response;
+    await response.body?.cancel();
+    current = new URL(location, current).toString();
+  }
+  throw new Error('Too many redirects');
+}

@@ -82,13 +82,14 @@ export function buildMarkdownBriefing(
       const displayTitle = getDisplayTitle(item, zhTarget);
       const displaySummary = getDisplaySummary(item, zhTarget);
       const headline =
-        item.language === 'ZH' && displayTitle !== item.titleOriginal
+        (item.language === 'ZH' || containsCjk(item.titleOriginal)) && displayTitle !== item.titleOriginal
           ? `${displayTitle} (${item.titleOriginal})`
           : displayTitle;
       lines.push(`- **${headline}**`);
       lines.push(`  ${item.outlet} · ${item.language} · ${item.topics.join(', ')}`);
       lines.push(`  ${displaySummary}`);
-      lines.push(`  Source: ${item.url}`);
+      const url = sanitizeHttpUrl(item.url);
+      if (url) lines.push(`  Source: ${url}`);
       lines.push('');
     }
   }
@@ -172,7 +173,7 @@ export function formatDisplayDate(iso: string): string {
 }
 
 export function formatShortDay(isoDate: string): string {
-  const d = new Date(`${isoDate}T00:00:00`);
+  const d = new Date(`${isoDate}T00:00:00Z`);
   if (Number.isNaN(d.getTime())) return isoDate;
-  return d.toLocaleDateString('en-MY', { day: 'numeric', month: 'short' });
+  return d.toLocaleDateString('en-MY', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 }

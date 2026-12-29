@@ -37,4 +37,6 @@ This folder packages **PantauMY** as a native Android APK/AAB using **Capacitor*
 
 ## Backend API Note
 
-When running inside a standalone Android WebView (offline from `localhost`), point API calls (`/api/scrub` and `/api/summarize`) at your deployed PantauMY server URL so live RSS scraping and Gemini translation remain reachable.
+The app has no server of its own. Set `VITE_API_BASE_URL` to your deployed PantauMY server (for example `https://your-server.example.com`) when running `npm run build`; without it the app cannot load live news.
+
+For GitHub builds, add `VITE_API_BASE_URL` under **Settings → Secrets and variables → Actions → Variables**. The same variable is used by the Windows build.

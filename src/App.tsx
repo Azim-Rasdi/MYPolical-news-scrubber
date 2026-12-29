@@ -25,6 +25,8 @@ import { SavedView } from './components/SavedView';
 import { ScrubSheet } from './components/ScrubSheet';
 import { TimelineScrubber } from './components/TimelineScrubber';
 import { TimelineSwimlane } from './components/TimelineSwimlane';
+import { ModalOverlay } from './components/ModalOverlay';
+import { postJson } from './lib/api';
 import {
   buildMarkdownBriefing,
   formatDisplayDate,
@@ -58,7 +60,7 @@ import {
   signInWithGoogle,
   signOutUser,
   subscribeToAuth,
-  testFirestoreConnection,
+  importUserRecords,
   touchWatchlistRun,
   updateUserBookmarkNote,
 } from './lib/firebase';
@@ -103,6 +105,39 @@ function readLocalJson<T>(key: string, fallback: T): T {
     return fallback;
   }
 }
+
+/** Applies a change to the latest list and, for signed-out users, saves it in this browser. */
+function updateList<T>(
+  setList: React.Dispatch<React.SetStateAction<T[]>>,
+  localKey: string | null,
+  change: (prev: T[]) => T[],
+  onStorageFull: () => void
+): void {
+  setList((prev) => {
+    const next = change(prev);
+    if (localKey) {
+      try {
+        localStorage.setItem(localKey, JSON.stringify(next));
+      } catch {
+        window.setTimeout(onStorageFull, 0);
+      }
+    }
+    return next;
+  });
+}
+
+/** Deep dives and full text are cached per story and, for Chinese stories, per translation language. */
+function readerKey(item: NewsItem, zhTarget: TranslationTarget): string {
+  return `${item.id}_${item.language === 'ZH' ? zhTarget : item.language}`;
+}
+
+interface ReaderError {
+  key: string;
+  message: string;
+}
+
+const MAX_TRANSLATE_ATTEMPTS = 3;
+const TRANSLATE_RETRY_MS = 35_000;
 
 const NAV_TABS: Array<{ id: AppTab; label: string; mobileLabel: string; icon: React.FC<{ className?: string }> }> = [
   { id: 'feed', label: 'Feed', mobileLabel: 'Feed', icon: Newspaper },
@@ -172,18 +207,20 @@ export default function App() {
   const [isDigesting, setIsDigesting] = useState(false);
   const [digestError, setDigestError] = useState<string | null>(null);
   const [isTranslatingZh, setIsTranslatingZh] = useState(false);
-  const attemptedTranslateIdsRef = useRef<Set<string>>(new Set());
+  const translateAttemptsRef = useRef<Map<string, number>>(new Map());
+  const translatingIdsRef = useRef<Set<string>>(new Set());
+  const [translateRetry, setTranslateRetry] = useState(0);
 
   // Reader & Deep Dive state
   const [selectedItem, setSelectedItem] = useState<NewsItem | null>(null);
   const [mobileReaderOpen, setMobileReaderOpen] = useState(false);
   const [scrubSheetOpen, setScrubSheetOpen] = useState(false);
   const [deepDiveMap, setDeepDiveMap] = useState<Record<string, DeepDiveAnalysis>>({});
-  const [deepDiveLoadingId, setDeepDiveLoadingId] = useState<string | null>(null);
-  const [deepDiveError, setDeepDiveError] = useState<string | null>(null);
+  const [deepDiveLoadingKey, setDeepDiveLoadingKey] = useState<string | null>(null);
+  const [deepDiveError, setDeepDiveError] = useState<ReaderError | null>(null);
   const [fullTextMap, setFullTextMap] = useState<Record<string, ArticleFullTextResponse>>({});
-  const [fullTextLoadingId, setFullTextLoadingId] = useState<string | null>(null);
-  const [fullTextError, setFullTextError] = useState<string | null>(null);
+  const [fullTextLoadingKey, setFullTextLoadingKey] = useState<string | null>(null);
+  const [fullTextError, setFullTextError] = useState<ReaderError | null>(null);
 
   // Auth & persistence state
   const [user, setUser] = useState<User | null>(null);
@@ -205,7 +242,7 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const didBootRef = useRef(false);
-  const portableOverrideRef = useRef(false);
+  const scrubRequestRef = useRef<AbortController | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -223,25 +260,26 @@ export default function App() {
       languages: NewsLanguage[];
       silentClose?: boolean;
     }) => {
+      // Only the newest scrub may update the page.
+      scrubRequestRef.current?.abort();
+      const request = new AbortController();
+      scrubRequestRef.current = request;
       setIsScrubbing(true);
       setScrubError(null);
       try {
-        const res = await fetch('/api/scrub', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        const data = await postJson<ScrubResponse>(
+          '/api/scrub',
+          {
             query: opts.query,
             dateStart: opts.dateStart,
             dateEnd: opts.dateEnd,
             sourceGroups: opts.sourceGroups,
             languages: opts.languages,
-          }),
-        });
-        if (!res.ok) {
-          const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
-          throw new Error(errPayload.error || `Request failed (${res.status})`);
-        }
-        const data = (await res.json()) as ScrubResponse;
+          },
+          'Request failed',
+          request.signal
+        );
+        if (request.signal.aborted) return;
         setItems(data.items);
         setMilestones(data.milestones);
         setChannelStatuses(data.channelStatuses);
@@ -268,22 +306,21 @@ export default function App() {
         }
         showToast(`Loaded ${data.items.length} Malaysian political stories.`);
       } catch (err) {
+        if (request.signal.aborted) return;
         const message = err instanceof Error ? err.message : 'Unable to fetch news feeds right now.';
         setScrubError(message);
         showToast('Scrub encountered an issue — check notices.');
       } finally {
-        setIsScrubbing(false);
+        if (scrubRequestRef.current === request) setIsScrubbing(false);
       }
     },
     [showToast]
   );
 
-  // Boot: restore cached scrub & check Firestore connection
+  // Boot: restore the cached scrub, or run the first one
   useEffect(() => {
     if (didBootRef.current) return;
     didBootRef.current = true;
-
-    void testFirestoreConnection();
 
     const cached = readLocalJson<ScrubResponse | null>(CACHE_KEY, null);
     if (cached && Array.isArray(cached.items) && cached.items.length > 0) {
@@ -311,30 +348,23 @@ export default function App() {
   // Automatically translate any loaded/cached Chinese items missing EN or BM text
   useEffect(() => {
     const missing = items.filter(
-      (it) => needsZhTranslation(it) && !attemptedTranslateIdsRef.current.has(it.id)
+      (it) =>
+        needsZhTranslation(it) &&
+        !translatingIdsRef.current.has(it.id) &&
+        (translateAttemptsRef.current.get(it.id) ?? 0) < MAX_TRANSLATE_ATTEMPTS
     );
     if (missing.length === 0) return;
 
     const batch = missing.slice(0, 16);
-    batch.forEach((it) => attemptedTranslateIdsRef.current.add(it.id));
+    for (const it of batch) {
+      translatingIdsRef.current.add(it.id);
+      translateAttemptsRef.current.set(it.id, (translateAttemptsRef.current.get(it.id) ?? 0) + 1);
+    }
 
-    let cancelled = false;
     setIsTranslatingZh(true);
     (async () => {
       try {
-        const res = await fetch('/api/translate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            items: batch.map((it) => ({
-              id: it.id,
-              titleOriginal: it.titleOriginal,
-              summary: it.summary,
-            })),
-          }),
-        });
-        if (!res.ok) return;
-        const payload = (await res.json()) as {
+        const payload = await postJson<{
           translations?: Array<{
             id: string;
             titleEn?: string;
@@ -342,9 +372,21 @@ export default function App() {
             summaryEn?: string;
             summaryBm?: string;
           }>;
-        };
-        const map = new Map((payload.translations ?? []).map((t) => [t.id, t]));
-        if (map.size === 0 || cancelled) return;
+        }>(
+          '/api/translate',
+          {
+            items: batch.map((it) => ({
+              id: it.id,
+              titleOriginal: it.titleOriginal,
+              summary: it.summary,
+            })),
+          },
+          'Translation failed'
+        );
+        const map = new Map(
+          (payload.translations ?? []).filter((t) => t.titleEn || t.titleBm).map((t) => [t.id, t])
+        );
+        if (map.size === 0) throw new Error('No translations returned');
 
         setItems((prev) => {
           const next = prev.map((it) => {
@@ -384,16 +426,14 @@ export default function App() {
           };
         });
       } catch {
-        // non-blocking background translation
+        // Runs in the background, so stay quiet and try again shortly.
+        window.setTimeout(() => setTranslateRetry((n) => n + 1), TRANSLATE_RETRY_MS);
       } finally {
-        if (!cancelled) setIsTranslatingZh(false);
+        batch.forEach((it) => translatingIdsRef.current.delete(it.id));
+        setIsTranslatingZh(translatingIdsRef.current.size > 0);
       }
     })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [items]);
+  }, [items, translateRetry]);
 
   // Auth listener & Firestore hydration
   useEffect(() => {
@@ -414,7 +454,6 @@ export default function App() {
       setSnapshots(readLocalJson<SnapshotRecord[]>(LOCAL_SNAPSHOTS_KEY, []));
       return;
     }
-    if (portableOverrideRef.current) return;
 
     let cancelled = false;
     (async () => {
@@ -446,7 +485,8 @@ export default function App() {
     return Array.from(set).sort();
   }, [items]);
 
-  const filteredItems = useMemo(() => {
+  // Everything except the date filter, so the timeline shows the same stories as the list.
+  const timelineItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return items.filter((item) => {
       if (activeTab === 'hansard' && item.sourceGroup !== 'hansard_official') return false;
@@ -454,16 +494,22 @@ export default function App() {
       if (!activeLanguages.includes(item.language)) return false;
       if (topicFilter !== 'all' && !item.topics.includes(topicFilter)) return false;
 
-      const day = item.publishedAt.slice(0, 10);
-      if (day < brushStart || day > brushEnd) return false;
-
       if (q) {
         const hay = `${item.titleEn} ${item.titleBm ?? ''} ${item.titleOriginal} ${item.summary} ${item.summaryBm ?? ''} ${item.outlet} ${item.entities.join(' ')} ${item.topics.join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [items, activeTab, activeGroups, activeLanguages, topicFilter, brushStart, brushEnd, searchQuery]);
+  }, [items, activeTab, activeGroups, activeLanguages, topicFilter, searchQuery]);
+
+  const filteredItems = useMemo(
+    () =>
+      timelineItems.filter((item) => {
+        const day = item.publishedAt.slice(0, 10);
+        return day >= brushStart && day <= brushEnd;
+      }),
+    [timelineItems, brushStart, brushEnd]
+  );
 
   const relatedItems = useMemo(() => {
     if (!selectedItem?.relatedGroupId) return [];
@@ -473,10 +519,15 @@ export default function App() {
   }, [items, selectedItem]);
 
   const bookmarkByNewsId = useMemo(() => {
+    // Also match by link: the same story can have a different id from RSS than from search.
     const map = new Map<string, BookmarkRecord>();
-    bookmarks.forEach((b) => map.set(b.newsId, b));
+    bookmarks.forEach((b) => {
+      map.set(b.newsId, b);
+      if (b.url) map.set(b.url, b);
+    });
     return map;
   }, [bookmarks]);
+  const findBookmark = (item: NewsItem) => bookmarkByNewsId.get(item.id) ?? bookmarkByNewsId.get(item.url);
 
   const failedChannels = useMemo(() => channelStatuses.filter((c) => !c.ok), [channelStatuses]);
 
@@ -502,7 +553,7 @@ export default function App() {
     setPreset('custom');
     setBrushStart(date);
     setBrushEnd(date);
-    const match = items.find((i) => i.publishedAt.slice(0, 10) === date);
+    const match = timelineItems.find((i) => i.publishedAt.slice(0, 10) === date);
     if (match) setSelectedItem(match);
   };
 
@@ -520,8 +571,6 @@ export default function App() {
 
   const handleSelectItem = (item: NewsItem) => {
     setSelectedItem(item);
-    setDeepDiveError(null);
-    setFullTextError(null);
     if (window.innerWidth < 1024) {
       setMobileReaderOpen(true);
     }
@@ -529,62 +578,58 @@ export default function App() {
 
   // Load full open-access article text (respects paywalls, translates ZH)
   const handleReadFullText = async (item: NewsItem) => {
-    const cacheKey = `${item.id}_${item.language === 'ZH' ? zhTarget : item.language}`;
-    setFullTextLoadingId(item.id);
+    const cacheKey = readerKey(item, zhTarget);
+    setFullTextLoadingKey(cacheKey);
     setFullTextError(null);
     try {
-      const res = await fetch('/api/article', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const data = await postJson<ArticleFullTextResponse>(
+        '/api/article',
+        {
           url: item.url,
           language: item.language,
           translationTarget: zhTarget,
           paywalled: Boolean(item.paywalled),
-        }),
-      });
-      if (!res.ok) {
-        const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errPayload.error || `Unable to load full text (${res.status}).`);
-      }
-      const data = (await res.json()) as ArticleFullTextResponse;
+        },
+        'Unable to load full text'
+      );
       setFullTextMap((prev) => ({ ...prev, [cacheKey]: data }));
     } catch (err) {
-      setFullTextError(err instanceof Error ? err.message : 'Unable to load article text right now.');
+      setFullTextError({
+        key: cacheKey,
+        message: err instanceof Error ? err.message : 'Unable to load article text right now.',
+      });
     } finally {
-      setFullTextLoadingId(null);
+      setFullTextLoadingKey((cur) => (cur === cacheKey ? null : cur));
     }
   };
 
   // Deep Dive handler
   const handleRunDeepDive = async (item: NewsItem) => {
-    const cacheKey = `${item.id}_${item.language === 'ZH' ? zhTarget : item.language}`;
+    const cacheKey = readerKey(item, zhTarget);
     if (deepDiveMap[cacheKey]) return;
-    setDeepDiveLoadingId(item.id);
+    setDeepDiveLoadingKey(cacheKey);
     setDeepDiveError(null);
     try {
-      const res = await fetch('/api/summarize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const data = await postJson<DeepDiveAnalysis>(
+        '/api/summarize',
+        {
           url: item.url,
           title: getDisplayTitle(item, zhTarget),
           summary: getDisplaySummary(item, zhTarget),
           language: item.language,
           translationTarget: zhTarget,
           paywalled: Boolean(item.paywalled),
-        }),
-      });
-      if (!res.ok) {
-        const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errPayload.error || `Deep dive failed (${res.status})`);
-      }
-      const data = (await res.json()) as DeepDiveAnalysis;
+        },
+        'Deep dive failed'
+      );
       setDeepDiveMap((prev) => ({ ...prev, [cacheKey]: data }));
     } catch (err) {
-      setDeepDiveError(err instanceof Error ? err.message : 'Unable to analyze this article.');
+      setDeepDiveError({
+        key: cacheKey,
+        message: err instanceof Error ? err.message : 'Unable to analyze this article.',
+      });
     } finally {
-      setDeepDiveLoadingId(null);
+      setDeepDiveLoadingKey((cur) => (cur === cacheKey ? null : cur));
     }
   };
 
@@ -597,10 +642,9 @@ export default function App() {
     setIsDigesting(true);
     setDigestError(null);
     try {
-      const res = await fetch('/api/digest', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const data = await postJson<FeedDigestResponse>(
+        '/api/digest',
+        {
           language: zhTarget,
           items: filteredItems.slice(0, 15).map((it) => ({
             title: getDisplayTitle(it, zhTarget),
@@ -609,13 +653,9 @@ export default function App() {
             url: it.url,
             unverified: it.verificationStatus === 'unverified' || it.sourceGroup === 'social_unverified',
           })),
-        }),
-      });
-      if (!res.ok) {
-        const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errPayload.error || `Digest failed (${res.status})`);
-      }
-      const data = (await res.json()) as FeedDigestResponse;
+        },
+        'Digest failed'
+      );
       setDigest(data);
     } catch (err) {
       setDigestError(err instanceof Error ? err.message : 'Unable to create bullet summary.');
@@ -638,17 +678,23 @@ export default function App() {
     }
   };
 
+  const warnStorageFull = () => showToast('Browser storage is full — this change will be lost when you reload.');
+  const changeBookmarks = (change: (prev: BookmarkRecord[]) => BookmarkRecord[]) =>
+    updateList(setBookmarks, user ? null : LOCAL_BOOKMARKS_KEY, change, warnStorageFull);
+  const changeWatchlists = (change: (prev: WatchlistRecord[]) => WatchlistRecord[]) =>
+    updateList(setWatchlists, user ? null : LOCAL_WATCHLISTS_KEY, change, warnStorageFull);
+  const changeSnapshots = (change: (prev: SnapshotRecord[]) => SnapshotRecord[]) =>
+    updateList(setSnapshots, user ? null : LOCAL_SNAPSHOTS_KEY, change, warnStorageFull);
+
   // Bookmark / Watchlist / Snapshot CRUD (Firestore if signed in, localStorage otherwise)
   const handleToggleBookmark = async (item: NewsItem) => {
     try {
-      const existing = bookmarkByNewsId.get(item.id);
+      const existing = findBookmark(item);
       if (existing) {
         if (user) {
           await removeUserBookmark(user.uid, existing.id);
         }
-        const next = bookmarks.filter((b) => b.id !== existing.id);
-        setBookmarks(next);
-        if (!user) localStorage.setItem(LOCAL_BOOKMARKS_KEY, JSON.stringify(next));
+        changeBookmarks((prev) => prev.filter((b) => b.id !== existing.id));
         showToast('Removed from saved stories.');
         return;
       }
@@ -656,10 +702,10 @@ export default function App() {
       if (user) {
         const saved = await saveUserBookmark(user.uid, {
           ...item,
-          titleEn: getDisplayTitle(item, zhTarget),
-          summary: getDisplaySummary(item, zhTarget),
+          titleEn: getDisplayTitle(item, 'EN'),
+          summary: getDisplaySummary(item, 'EN'),
         });
-        setBookmarks((prev) => [saved, ...prev]);
+        changeBookmarks((prev) => [saved, ...prev]);
       } else {
         const now = Date.now();
         const local: BookmarkRecord = {
@@ -667,8 +713,8 @@ export default function App() {
           ownerId: 'local',
           newsId: item.id,
           titleOriginal: item.titleOriginal,
-          titleEn: getDisplayTitle(item, zhTarget),
-          summary: getDisplaySummary(item, zhTarget),
+          titleEn: getDisplayTitle(item, 'EN'),
+          summary: getDisplaySummary(item, 'EN'),
           outlet: item.outlet,
           sourceGroup: item.sourceGroup,
           language: item.language,
@@ -678,9 +724,7 @@ export default function App() {
           createdAtMs: now,
           updatedAtMs: now,
         };
-        const next = [local, ...bookmarks];
-        setBookmarks(next);
-        localStorage.setItem(LOCAL_BOOKMARKS_KEY, JSON.stringify(next));
+        changeBookmarks((prev) => [local, ...prev]);
       }
       showToast(user ? 'Saved to cloud archive.' : 'Saved locally in this browser.');
     } catch {
@@ -689,17 +733,16 @@ export default function App() {
   };
 
   const handleSaveNote = async (item: NewsItem, note: string) => {
-    const existing = bookmarkByNewsId.get(item.id);
+    const existing = findBookmark(item);
     if (!existing) return;
     try {
       if (user) {
         await updateUserBookmarkNote(user.uid, existing.id, note);
       }
-      const next = bookmarks.map((b) =>
-        b.id === existing.id ? { ...b, note: note.trim(), updatedAtMs: Date.now() } : b
+      const updatedAtMs = Date.now();
+      changeBookmarks((prev) =>
+        prev.map((b) => (b.id === existing.id ? { ...b, note: note.trim(), updatedAtMs } : b))
       );
-      setBookmarks(next);
-      if (!user) localStorage.setItem(LOCAL_BOOKMARKS_KEY, JSON.stringify(next));
       showToast('Research note saved.');
     } catch {
       showToast('Unable to save note — check your connection.');
@@ -709,9 +752,7 @@ export default function App() {
   const handleDeleteBookmark = async (id: string) => {
     try {
       if (user) await removeUserBookmark(user.uid, id);
-      const next = bookmarks.filter((b) => b.id !== id);
-      setBookmarks(next);
-      if (!user) localStorage.setItem(LOCAL_BOOKMARKS_KEY, JSON.stringify(next));
+      changeBookmarks((prev) => prev.filter((b) => b.id !== id));
       showToast('Removed saved story.');
     } catch {
       showToast('Unable to remove saved story — check your connection.');
@@ -727,7 +768,7 @@ export default function App() {
     try {
       if (user) {
         const saved = await saveUserWatchlist(user.uid, wl);
-        setWatchlists((prev) => [saved, ...prev]);
+        changeWatchlists((prev) => [saved, ...prev]);
       } else {
         const now = Date.now();
         const local: WatchlistRecord = {
@@ -737,9 +778,7 @@ export default function App() {
           createdAtMs: now,
           updatedAtMs: now,
         };
-        const next = [local, ...watchlists];
-        setWatchlists(next);
-        localStorage.setItem(LOCAL_WATCHLISTS_KEY, JSON.stringify(next));
+        changeWatchlists((prev) => [local, ...prev]);
       }
       showToast(`Watchlist "${wl.name}" saved.`);
     } catch {
@@ -769,9 +808,7 @@ export default function App() {
   const handleDeleteWatchlist = async (id: string) => {
     try {
       if (user) await removeUserWatchlist(user.uid, id);
-      const next = watchlists.filter((w) => w.id !== id);
-      setWatchlists(next);
-      if (!user) localStorage.setItem(LOCAL_WATCHLISTS_KEY, JSON.stringify(next));
+      changeWatchlists((prev) => prev.filter((w) => w.id !== id));
     } catch {
       showToast('Unable to delete watchlist — check your connection.');
     }
@@ -788,7 +825,7 @@ export default function App() {
           itemCount: filteredItems.length,
           summaryMarkdown: md,
         });
-        setSnapshots((prev) => [saved, ...prev]);
+        changeSnapshots((prev) => [saved, ...prev]);
       } else {
         const local: SnapshotRecord = {
           id: `sn_${Date.now()}`,
@@ -800,9 +837,7 @@ export default function App() {
           summaryMarkdown: md,
           createdAtMs: Date.now(),
         };
-        const next = [local, ...snapshots];
-        setSnapshots(next);
-        localStorage.setItem(LOCAL_SNAPSHOTS_KEY, JSON.stringify(next));
+        changeSnapshots((prev) => [local, ...prev]);
       }
       showToast(`Snapshot "${title}" saved.`);
     } catch {
@@ -813,27 +848,37 @@ export default function App() {
   const handleDeleteSnapshot = async (id: string) => {
     try {
       if (user) await removeUserSnapshot(user.uid, id);
-      const next = snapshots.filter((s) => s.id !== id);
-      setSnapshots(next);
-      if (!user) localStorage.setItem(LOCAL_SNAPSHOTS_KEY, JSON.stringify(next));
+      changeSnapshots((prev) => prev.filter((s) => s.id !== id));
     } catch {
       showToast('Unable to delete snapshot — check your connection.');
     }
   };
 
-  const persistPortableRecords = useCallback((dbData: PortableDatabase) => {
-    portableOverrideRef.current = true;
-    setBookmarks(dbData.bookmarks);
-    setWatchlists(dbData.watchlists);
-    setSnapshots(dbData.snapshots);
-    try {
-      localStorage.setItem(LOCAL_BOOKMARKS_KEY, JSON.stringify(dbData.bookmarks));
-      localStorage.setItem(LOCAL_WATCHLISTS_KEY, JSON.stringify(dbData.watchlists));
-      localStorage.setItem(LOCAL_SNAPSHOTS_KEY, JSON.stringify(dbData.snapshots));
-    } catch {
-      // ignore storage quota errors
+  /**
+   * Signed out: the file replaces what is stored in this browser.
+   * Signed in: records missing from the cloud archive are added to it, so the
+   * page, the archive and later edits all stay in step. Nothing is deleted.
+   */
+  const applyImportedDatabase = async (dbData: PortableDatabase, origin: string) => {
+    if (!user) {
+      changeBookmarks(() => dbData.bookmarks);
+      changeWatchlists(() => dbData.watchlists);
+      changeSnapshots(() => dbData.snapshots);
+      showToast(
+        `Loaded ${dbData.bookmarks.length} stories, ${dbData.watchlists.length} watchlists, ${dbData.snapshots.length} snapshots from ${origin}.`
+      );
+      return;
     }
-  }, []);
+    const added = await importUserRecords(user.uid, dbData);
+    changeBookmarks((prev) => [...added.bookmarks, ...prev]);
+    changeWatchlists((prev) => [...added.watchlists, ...prev]);
+    changeSnapshots((prev) => [...added.snapshots, ...prev]);
+    const count = added.bookmarks.length + added.watchlists.length + added.snapshots.length;
+    showToast(
+      `Added ${count} new record(s) from ${origin} to your cloud archive.` +
+        (added.failed > 0 ? ` ${added.failed} could not be saved.` : '')
+    );
+  };
 
   const handleDriveUnauthorized = useCallback(() => {
     clearDriveAccessToken();
@@ -868,7 +913,6 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
-    portableOverrideRef.current = false;
     setDriveConnected(false);
     setDriveMeta(null);
     await signOutUser();
@@ -916,10 +960,7 @@ export default function App() {
       }
       setDriveMeta(meta);
       const dbData = await readDriveDatabaseFile(token, meta.fileId);
-      persistPortableRecords(dbData);
-      showToast(
-        `Loaded ${dbData.bookmarks.length} stories, ${dbData.watchlists.length} watchlists, ${dbData.snapshots.length} snapshots from Drive.`
-      );
+      await applyImportedDatabase(dbData, 'Drive');
     } catch (err) {
       if (err instanceof Error && err.message === 'DRIVE_UNAUTHORIZED') {
         handleDriveUnauthorized();
@@ -931,14 +972,16 @@ export default function App() {
     }
   };
 
-  const handleImportDatabase = (dbData: PortableDatabase) => {
-    persistPortableRecords(dbData);
-    showToast(
-      `Imported ${dbData.bookmarks.length} stories, ${dbData.watchlists.length} watchlists, ${dbData.snapshots.length} snapshots.`
-    );
+  const handleImportDatabase = async (dbData: PortableDatabase) => {
+    try {
+      await applyImportedDatabase(dbData, 'file');
+    } catch {
+      showToast('Unable to import into your cloud archive — check your connection.');
+    }
   };
 
-  const selectedBookmark = selectedItem ? bookmarkByNewsId.get(selectedItem.id) : undefined;
+  const selectedKey = selectedItem ? readerKey(selectedItem, zhTarget) : '';
+  const selectedBookmark = selectedItem ? findBookmark(selectedItem) : undefined;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#f9f7f3] text-[#202020] pb-16 md:pb-0">
@@ -1074,7 +1117,7 @@ export default function App() {
         {/* Prominent Interactive Timeline Scrubber */}
         {activeTab !== 'saved' && activeTab !== 'parliament' && (
           <TimelineScrubber
-            items={items}
+            items={timelineItems}
             milestones={milestones}
             windowStart={windowStart}
             windowEnd={windowEnd}
@@ -1226,7 +1269,7 @@ export default function App() {
             onSignOut={() => void handleSignOut()}
             onSaveToDrive={() => void handleSaveToDrive()}
             onLoadFromDrive={() => void handleLoadFromDrive()}
-            onImportDatabase={handleImportDatabase}
+            onImportDatabase={(dbData) => void handleImportDatabase(dbData)}
             bookmarks={bookmarks}
             watchlists={watchlists}
             snapshots={snapshots}
@@ -1456,7 +1499,7 @@ export default function App() {
                     <div className="divide-y divide-[#202020]/10">
                       {filteredItems.map((item) => {
                         const isSelected = selectedItem?.id === item.id;
-                        const saved = bookmarkByNewsId.has(item.id);
+                        const saved = Boolean(findBookmark(item));
                         const hasCluster = Boolean(item.relatedGroupId);
                         return (
                           <article
@@ -1557,24 +1600,16 @@ export default function App() {
                   item={selectedItem}
                   zhTarget={zhTarget}
                   relatedItems={relatedItems}
-                  isBookmarked={selectedItem ? bookmarkByNewsId.has(selectedItem.id) : false}
+                  isBookmarked={selectedItem ? Boolean(findBookmark(selectedItem)) : false}
                   bookmarkNote={selectedBookmark?.note}
-                  deepDive={
-                    selectedItem
-                      ? deepDiveMap[`${selectedItem.id}_${selectedItem.language === 'ZH' ? zhTarget : selectedItem.language}`] ?? null
-                      : null
-                  }
-                  isDeepDiving={Boolean(selectedItem && deepDiveLoadingId === selectedItem.id)}
-                  deepDiveError={deepDiveError}
-                  fullText={
-                    selectedItem
-                      ? fullTextMap[`${selectedItem.id}_${selectedItem.language === 'ZH' ? zhTarget : selectedItem.language}`] ?? null
-                      : null
-                  }
-                  isLoadingFullText={Boolean(selectedItem && fullTextLoadingId === selectedItem.id)}
-                  fullTextError={fullTextError}
+                  deepDive={deepDiveMap[selectedKey] ?? null}
+                  isDeepDiving={deepDiveLoadingKey === selectedKey}
+                  deepDiveError={deepDiveError?.key === selectedKey ? deepDiveError.message : null}
+                  fullText={fullTextMap[selectedKey] ?? null}
+                  isLoadingFullText={fullTextLoadingKey === selectedKey}
+                  fullTextError={fullTextError?.key === selectedKey ? fullTextError.message : null}
                   onReadFullText={(it) => void handleReadFullText(it)}
-                  onSelectRelated={(rel) => setSelectedItem(rel)}
+                  onSelectRelated={handleSelectItem}
                   onToggleBookmark={(it) => void handleToggleBookmark(it)}
                   onSaveNote={(it, note) => void handleSaveNote(it, note)}
                   onRunDeepDive={(it) => void handleRunDeepDive(it)}
@@ -1632,10 +1667,10 @@ export default function App() {
 
       {/* Mobile Slide-Up Article Reader Sheet */}
       {mobileReaderOpen && selectedItem && (
-        <div
+        <ModalOverlay
           className="fixed inset-0 z-50 lg:hidden flex flex-col justify-end bg-[#202020]/55 backdrop-blur-[2px]"
-          role="dialog"
-          aria-modal="true"
+          label="Article reader"
+          onClose={() => setMobileReaderOpen(false)}
         >
           <div className="w-full h-[88vh] max-h-[88vh] bg-[#f9f7f3] rounded-t-[16px] overflow-hidden flex flex-col min-h-0 pb-safe">
             <div className="pt-2.5 pb-1 flex justify-center shrink-0">
@@ -1646,20 +1681,16 @@ export default function App() {
                 item={selectedItem}
                 zhTarget={zhTarget}
                 relatedItems={relatedItems}
-                isBookmarked={bookmarkByNewsId.has(selectedItem.id)}
+                isBookmarked={Boolean(findBookmark(selectedItem))}
                 bookmarkNote={selectedBookmark?.note}
-                deepDive={
-                  deepDiveMap[`${selectedItem.id}_${selectedItem.language === 'ZH' ? zhTarget : selectedItem.language}`] ?? null
-                }
-                isDeepDiving={deepDiveLoadingId === selectedItem.id}
-                deepDiveError={deepDiveError}
-                fullText={
-                  fullTextMap[`${selectedItem.id}_${selectedItem.language === 'ZH' ? zhTarget : selectedItem.language}`] ?? null
-                }
-                isLoadingFullText={fullTextLoadingId === selectedItem.id}
-                fullTextError={fullTextError}
+                deepDive={deepDiveMap[selectedKey] ?? null}
+                isDeepDiving={deepDiveLoadingKey === selectedKey}
+                deepDiveError={deepDiveError?.key === selectedKey ? deepDiveError.message : null}
+                fullText={fullTextMap[selectedKey] ?? null}
+                isLoadingFullText={fullTextLoadingKey === selectedKey}
+                fullTextError={fullTextError?.key === selectedKey ? fullTextError.message : null}
                 onReadFullText={(it) => void handleReadFullText(it)}
-                onSelectRelated={(rel) => setSelectedItem(rel)}
+                onSelectRelated={handleSelectItem}
                 onToggleBookmark={(it) => void handleToggleBookmark(it)}
                 onSaveNote={(it, note) => void handleSaveNote(it, note)}
                 onRunDeepDive={(it) => void handleRunDeepDive(it)}
@@ -1667,12 +1698,11 @@ export default function App() {
               />
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
 
-      {/* Scrub Configuration Sheet */}
-      <ScrubSheet
-        open={scrubSheetOpen}
+      {/* Scrub Configuration Sheet: mounted on open so it always starts from the current filters */}
+      {scrubSheetOpen && <ScrubSheet
         onClose={() => setScrubSheetOpen(false)}
         isScrubbing={isScrubbing}
         initialQuery={lastScrubQuery}
@@ -1685,7 +1715,7 @@ export default function App() {
         channelStatuses={channelStatuses}
         onRunScrub={(params) => void runScrub(params)}
         onSaveWatchlist={(wl) => void handleCreateWatchlist(wl)}
-      />
+      />}
 
       {/* Android / Mobile Fixed Bottom Thumb Navigation Bar */}
       <nav
