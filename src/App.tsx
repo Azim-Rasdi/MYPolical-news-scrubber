@@ -27,6 +27,7 @@ import { TimelineScrubber } from './components/TimelineScrubber';
 import { TimelineSwimlane } from './components/TimelineSwimlane';
 import { ModalOverlay } from './components/ModalOverlay';
 import { HEADLINES_ONLY, postJson } from './lib/api';
+import { useBackButton } from './lib/backButton';
 import {
   buildMarkdownBriefing,
   formatDisplayDate,
@@ -156,6 +157,7 @@ const SOURCE_TOGGLES: Array<{ id: SourceGroup; label: string; dot: string }> = [
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('feed');
+  useBackButton(() => setActiveTab('feed'), activeTab !== 'feed');
 
   // News & Timeline state
   const [items, setItems] = useState<NewsItem[]>([]);
