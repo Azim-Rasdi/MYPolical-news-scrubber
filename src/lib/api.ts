@@ -1,22 +1,24 @@
-// The website calls the server it was loaded from. The packaged Windows and
-// Android apps have no server of their own, so they need its address at build time.
+import { handleOnDevice, isAndroidApp } from './onDevice';
+
+// The website calls the server it was loaded from. The packaged apps have no server
+// of their own: they use this address if one was set at build time. Without it, the
+// Android app reads the news feeds itself and hides the features that need a server.
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
 
-function isPackagedApp(): boolean {
-  return (
-    window.location.protocol === 'tauri:' ||
-    window.location.hostname === 'tauri.localhost' ||
-    'Capacitor' in window
-  );
+export const HEADLINES_ONLY = !API_BASE && isAndroidApp();
+
+function isDesktopApp(): boolean {
+  return window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost';
 }
 
 export async function postJson<T>(
   path: `/api/${string}`,
-  body: unknown,
+  body: Record<string, unknown>,
   failureMessage: string,
   signal?: AbortSignal
 ): Promise<T> {
-  if (!API_BASE && isPackagedApp()) {
+  if (HEADLINES_ONLY) return (await handleOnDevice(path, body)) as T;
+  if (!API_BASE && isDesktopApp()) {
     throw new Error('This app was built without a server address, so it cannot load live data.');
   }
   const res = await fetch(`${API_BASE}${path}`, {

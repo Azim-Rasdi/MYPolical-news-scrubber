@@ -9,6 +9,7 @@ import {
   Loader2,
   X,
 } from 'lucide-react';
+import { HEADLINES_ONLY } from '../lib/api';
 import type { ArticleFullTextResponse, DeepDiveAnalysis, NewsItem, TranslationTarget } from '../types';
 import {
   formatDisplayDate,
@@ -176,7 +177,7 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 
         {/* Pill Action Row — Dark CTA keeps orange stamp rare */}
         <div className="flex flex-wrap items-center gap-2 pt-1 min-w-0">
-          {safeItemUrl && (
+          {safeItemUrl && !HEADLINES_ONLY && (
             <button
               type="button"
               onClick={() => onReadFullText(item)}
@@ -192,6 +193,7 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
             </button>
           )}
 
+          {!HEADLINES_ONLY && (
           <button
             type="button"
             onClick={() => onRunDeepDive(item)}
@@ -205,6 +207,7 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
             )}
             <span>{isDeepDiving ? 'Analyzing…' : 'Deep Dive'}</span>
           </button>
+          )}
 
           <button
             type="button"

@@ -1,10 +1,12 @@
 import { createRoot } from 'react-dom/client';
+import { isAndroidApp } from './lib/onDevice';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
-registerSW({ immediate: true });
+// The packaged app already holds its files; caching them again could show an old version after an update.
+if (!isAndroidApp()) registerSW({ immediate: true });
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>

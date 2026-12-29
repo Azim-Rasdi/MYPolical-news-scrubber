@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, RefreshCw, Search, X } from 'lucide-react';
+import { HEADLINES_ONLY } from '../lib/api';
 import { ModalOverlay } from './ModalOverlay';
 import type { ChannelStatus, NewsLanguage, SourceGroup, TranslationTarget } from '../types';
 
@@ -44,6 +45,11 @@ const GROUP_OPTIONS: Array<{ id: SourceGroup; label: string; detail: string }> =
   { id: 'hansard_official', label: 'Hansard & Official', detail: 'Parliament Digital Hansard, PMO & Ministry releases' },
   { id: 'social_unverified', label: 'Social Signals (Unverified)', detail: 'Public discussion on X, Reddit r/malaysia, Threads, TikTok — tagged unverified' },
 ];
+
+// Hansard and social posts come from AI search, which needs a server.
+const VISIBLE_GROUPS = GROUP_OPTIONS.filter(
+  (g) => !HEADLINES_ONLY || g.id === 'en_bm_media' || g.id === 'chinese_media'
+);
 
 const LANG_OPTIONS: Array<{ id: NewsLanguage; label: string }> = [
   { id: 'EN', label: 'English (EN)' },
@@ -189,7 +195,7 @@ export const ScrubSheet: React.FC<ScrubSheetProps> = ({
               Source Channels
             </span>
             <div className="divide-y divide-[#202020]/10 border border-[#202020]/12 rounded-[10px] overflow-hidden bg-white">
-              {GROUP_OPTIONS.map((opt) => {
+              {VISIBLE_GROUPS.map((opt) => {
                 const active = sourceGroups.includes(opt.id);
                 return (
                   <button

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowUpRight, ExternalLink, RefreshCw, Search, X } from 'lucide-react';
 import { DEWAN_RAKYAT_BASELINE } from '../data/dewanRakyat';
-import { postJson } from '../lib/api';
+import { HEADLINES_ONLY, postJson } from '../lib/api';
 import { sanitizeHttpUrl } from '../lib/exports';
 import type {
   ParliamentBloc,
@@ -469,6 +469,7 @@ export const ParliamentView: React.FC<ParliamentViewProps> = ({ onSearchNewsForP
               Chronological record attributed to public Malaysian reporting.
             </p>
           </div>
+          {!HEADLINES_ONLY && (
           <button
             type="button"
             onClick={() => void handleCheckLiveUpdates()}
@@ -478,6 +479,7 @@ export const ParliamentView: React.FC<ParliamentViewProps> = ({ onSearchNewsForP
             <RefreshCw className={`w-3.5 h-3.5 ${isCheckingLive ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>{isCheckingLive ? 'Checking…' : 'Check Live Updates'}</span>
           </button>
+          )}
         </div>
 
         {(liveError || liveCheck) && (

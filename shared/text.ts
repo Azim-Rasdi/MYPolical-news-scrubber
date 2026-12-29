@@ -45,3 +45,7 @@ export async function readCapped(
     remaining -= chunk.byteLength;
   }
 }
+
+export function hasCjk(text?: string): boolean {
+  return Boolean(text) && /[\u3400-\u9fff\uf900-\ufaff]/.test(text!);
+}

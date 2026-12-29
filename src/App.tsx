@@ -26,7 +26,7 @@ import { ScrubSheet } from './components/ScrubSheet';
 import { TimelineScrubber } from './components/TimelineScrubber';
 import { TimelineSwimlane } from './components/TimelineSwimlane';
 import { ModalOverlay } from './components/ModalOverlay';
-import { postJson } from './lib/api';
+import { HEADLINES_ONLY, postJson } from './lib/api';
 import {
   buildMarkdownBriefing,
   formatDisplayDate,
@@ -139,12 +139,13 @@ interface ReaderError {
 const MAX_TRANSLATE_ATTEMPTS = 3;
 const TRANSLATE_RETRY_MS = 35_000;
 
-const NAV_TABS: Array<{ id: AppTab; label: string; mobileLabel: string; icon: React.FC<{ className?: string }> }> = [
+const ALL_TABS: Array<{ id: AppTab; label: string; mobileLabel: string; icon: React.FC<{ className?: string }> }> = [
   { id: 'feed', label: 'Feed', mobileLabel: 'Feed', icon: Newspaper },
   { id: 'hansard', label: 'Hansard', mobileLabel: 'Hansard', icon: Landmark },
   { id: 'parliament', label: 'Parliament', mobileLabel: 'Seats', icon: Users },
   { id: 'saved', label: 'Saved', mobileLabel: 'Saved', icon: SavedIcon },
 ];
+const NAV_TABS = ALL_TABS.filter((t) => !(HEADLINES_ONLY && t.id === 'hansard'));
 
 const SOURCE_TOGGLES: Array<{ id: SourceGroup; label: string; dot: string }> = [
   { id: 'en_bm_media', label: 'EN & BM Media', dot: 'bg-[#202020]' },
@@ -1045,7 +1046,8 @@ export default function App() {
                 Track Malaysia&apos;s political pulse.
               </h1>
               <p className="mt-3 text-base sm:text-lg text-white/90 max-w-2xl leading-relaxed">
-                English &amp; BM media as published, Chinese dailies translated to {zhTarget === 'BM' ? 'Bahasa Malaysia' : 'English'}, Parliament Hansard, and tagged social context.
+                English &amp; BM media as published, Chinese dailies translated to {zhTarget === 'BM' ? 'Bahasa Malaysia' : 'English'}
+                {HEADLINES_ONLY ? '.' : ', Parliament Hansard, and tagged social context.'}
               </p>
               {scrapedAt && (
                 <p className="mt-2 text-xs font-mono tabular-nums text-white/80">
@@ -1226,6 +1228,7 @@ export default function App() {
                 ))}
               </div>
 
+              {!HEADLINES_ONLY && (
               <button
                 type="button"
                 onClick={() => void handleGenerateDigest()}
@@ -1235,6 +1238,7 @@ export default function App() {
                 <List className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{isDigesting ? 'Summarizing…' : 'Bullet Digest'}</span>
               </button>
+              )}
 
               <button
                 type="button"
@@ -1629,7 +1633,7 @@ export default function App() {
                 PantauMY
               </div>
               <p className="text-xs text-[#fcfcfc]/70 leading-relaxed max-w-xs">
-                Neutral Malaysian civic news scrubber covering English, Bahasa Malaysia, translated Chinese dailies, Parliament Hansard, and tagged social signals.
+                Neutral Malaysian civic news scrubber covering English, Bahasa Malaysia, translated Chinese dailies{HEADLINES_ONLY ? '.' : ', Parliament Hansard, and tagged social signals.'}
               </p>
             </div>
             <div className="space-y-2">
@@ -1720,7 +1724,9 @@ export default function App() {
       {/* Android / Mobile Fixed Bottom Thumb Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#f9f7f3]/95 backdrop-blur-md border-t border-[#202020]/12 grid grid-cols-4 h-16 pb-safe"
+        className={`md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#f9f7f3]/95 backdrop-blur-md border-t border-[#202020]/12 grid ${
+          HEADLINES_ONLY ? 'grid-cols-3' : 'grid-cols-4'
+        } h-16 pb-safe`}
       >
         {NAV_TABS.map((tab) => {
           const Icon = tab.icon;
