@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import type dns from 'node:dns';
 import test from 'node:test';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { allowAppOrigins } from './cors.ts';
-import { parseDay, resolveDateRange, toIsoDate } from './dates.ts';
+import { parseDay, resolveDateRange, toIsoDate } from '../shared/dates.ts';
 import { HourlyBudget, trustedProxyHops } from './limits.ts';
 import { createPublicLookup, fetchPublic, fetchPublicFollowing, safeUrl } from './netGuard.ts';
-import { extractTopicGuess, isPoliticallyRelevant } from './relevance.ts';
+import { extractTopicGuess, isPoliticallyRelevant } from '../shared/relevance.ts';
 import { matchCitedUrl, resolveCitations } from './sources.ts';
-import { decodeEntities, readCapped, stripHtml } from './text.ts';
-import { createTranslator } from './translate.ts';
+import { decodeEntities, readCapped, stripHtml } from '../shared/text.ts';
+import { buildMilestones, deduplicateAndCluster } from '../shared/cluster.ts';
+import { RSS_FEEDS, readFeed } from '../shared/feeds.ts';
+import { createTranslator } from '../shared/translate.ts';
 
 test('internal addresses are rejected, however they are written', () => {
   for (const url of [
@@ -200,4 +203,24 @@ test('only the packaged apps and listed sites may call the API from another orig
   } finally {
     server.close();
   }
+});
+
+test('a feed becomes political stories, without undated or off-topic ones', async () => {
+  const entry = (title: string, link: string, date = 'Mon, 28 Dec 2026 10:00:00 +0800') =>
+    `<item><title><![CDATA[${title}]]></title><link>${link}</link><pubDate>${date}</pubDate></item>`;
+  const xml = `<rss><channel>${entry('Parliament passes budget', 'https://a.example.com/1')}${entry('Cat rescued', 'https://a.example.com/2')}${entry('Election date set', 'https://a.example.com/3', 'soon')}${entry('Cabinet meets', 'javascript:alert(1)')}</channel></rss>`;
+  const { items, status } = await readFeed(RSS_FEEDS[0], '', async () => xml, safeUrl);
+  assert.deepEqual(items.map((i) => i.titleOriginal), ['Parliament passes budget']);
+  assert.equal(items[0].id, `pm_${createHash('sha256').update('https://a.example.com/1').digest('hex').slice(0, 18)}`);
+  assert.deepEqual([status.ok, status.count], [true, 1]);
+
+  const failed = await readFeed(RSS_FEEDS[0], '', async () => { throw new Error('HTTP 503'); }, safeUrl);
+  assert.deepEqual([failed.status.ok, failed.status.error], [false, 'HTTP 503']);
+
+  const blocked = await readFeed(RSS_FEEDS[0], '', async () => '<html><body>Verify you are human</body></html>', safeUrl);
+  assert.deepEqual([blocked.status.ok, blocked.status.error], [false, 'Not a news feed']);
+
+  const merged = deduplicateAndCluster([...items, { ...items[0], url: 'https://www.a.example.com/1?utm_source=x' }]);
+  assert.equal(merged.length, 1);
+  assert.deepEqual(buildMilestones(merged, []), []);
 });

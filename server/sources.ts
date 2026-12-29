@@ -1,3 +1,4 @@
+import { linkKey } from '../shared/cluster.ts';
 import { fetchPublic, safeUrl } from './netGuard.ts';
 
 export interface Citation {
@@ -5,20 +6,9 @@ export interface Citation {
   title: string;
 }
 
-const TRACKING_PARAM = /^(?:utm_.*|fbclid|gclid|igshid|mc_cid|mc_eid)$/i;
-
-/** Key under which two links count as the same page. Meaningful query strings are kept. */
 export function sourceKey(raw: string): string {
   const clean = safeUrl(raw);
-  if (!clean) return '';
-  const url = new URL(clean);
-  const params = [...url.searchParams]
-    .filter(([name]) => !TRACKING_PARAM.test(name))
-    .map(([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(value)}`)
-    .sort()
-    .join('&');
-  const host = url.host.replace(/^(?:www|m)\./, '');
-  return `${host}${url.pathname.replace(/\/+$/, '')}${params ? `?${params}` : ''}`;
+  return clean ? linkKey(clean) : '';
 }
 
 /** The model's link if search really returned that page, otherwise ''. */

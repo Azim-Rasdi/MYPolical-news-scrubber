@@ -42,6 +42,11 @@ jobs:
           npx --yes bun@1.4.5 install --frozen-lockfile
           npm run build
 
+      # For information: a news site being down should not stop the build.
+      - name: Check that the news feeds can be read
+        continue-on-error: true
+        run: npm run check-feeds
+
       - name: Install Capacitor dependencies and sync Android project
         working-directory: android-capacitor
         run: |

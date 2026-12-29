@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Download, Smartphone, WifiOff, X } from 'lucide-react';
+import { isAndroidApp } from '../lib/onDevice';
 import { ModalOverlay } from './ModalOverlay';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWA';
 
@@ -10,7 +11,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean; onHero?: boolean }>
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
-  if (isInstalled) return null;
+  if (isInstalled || isAndroidApp()) return null;
 
   const baseClass = onHero
     ? 'inline-flex items-center justify-center gap-2 rounded-full border border-white/40 bg-white/15 text-white hover:bg-white/25 transition-colors whitespace-nowrap shrink-0 backdrop-blur-sm'
