@@ -15,12 +15,18 @@ import type {
   TimelineMilestone,
   TranslationTarget,
 } from './src/types.ts';
+import { HourlyBudget, geminiHourlyMax, trustedProxyHops, visitorLimit } from './server/limits.ts';
+import { fetchPublic, safeUrl } from './server/netGuard.ts';
+import { extractTopicGuess, isPoliticallyRelevant } from './server/relevance.ts';
+import { matchCitedUrl, resolveCitations } from './server/sources.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const isProduction = process.env.NODE_ENV === 'production';
+// Production unless development is asked for, so a missing NODE_ENV can never
+// expose the Vite dev server (and with it the project's source files).
+const isProduction = process.env.NODE_ENV === 'production' || !process.argv.includes('--dev');
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
@@ -40,6 +46,30 @@ function markGeminiQuotaHit(err: unknown): void {
     geminiCooldownUntil = Date.now() + 90_000;
   }
 }
+
+const geminiBudget = new HourlyBudget(geminiHourlyMax());
+
+/** Why Gemini cannot be called right now, or null if it can. */
+function geminiUnavailable(): { status: number; error: string } | null {
+  if (!process.env.GEMINI_API_KEY) {
+    return { status: 503, error: 'GEMINI_API_KEY is not configured on the server.' };
+  }
+  if (Date.now() < geminiCooldownUntil) {
+    return { status: 429, error: 'The AI service is temporarily cooling down. Please try again in a minute or two.' };
+  }
+  if (geminiBudget.isSpent()) {
+    return { status: 429, error: 'The hourly AI limit for this server has been reached. Please try again later.' };
+  }
+  return null;
+}
+
+// Every Gemini call goes through here so none can skip the cooldown or the budget.
+const callGemini: typeof ai.interactions.create = ((...args: Parameters<typeof ai.interactions.create>) => {
+  const blocked = geminiUnavailable();
+  if (blocked) throw new Error(blocked.error);
+  geminiBudget.spend();
+  return ai.interactions.create(...args);
+}) as typeof ai.interactions.create;
 
 function hasCjk(text?: string): boolean {
   if (!text) return false;
@@ -171,20 +201,6 @@ const RSS_FEEDS: FeedSourceConfig[] = [
   },
 ];
 
-const POLITICAL_KEYWORDS = [
-  'parliament', 'parlimen', 'dewan rakyat', 'dewan negara', 'hansard', 'bill', 'ruu', 'act',
-  'minister', 'menteri', 'pmx', 'anwar', 'cabinet', 'kabinet', 'madani', 'government', 'kerajaan',
-  'election', 'prn', 'prk', 'pru', 'ge16', 'by-election', 'vote', 'undi', 'coalition', 'gabungan',
-  'ph', 'pakatan', 'bn', 'barisan', 'umno', 'pn', 'perikatan', 'pas', 'bersatu', 'dap', 'pkr',
-  'gps', 'grs', 'warisan', 'sabah', 'sarawak', 'penang', 'selangor', 'johor', 'kelantan', 'kedah',
-  'macc', 'sprm', 'court', 'mahkamah', 'ag ', 'attorney', 'policy', 'dasar', 'subsidy', 'subsidi',
-  'budget', 'belanjawan', 'tax', 'cukai', 'ron95', 'governance', 'tadbir urus', 'reform', 'reformasi',
-  'mp ', 'mps', 'yb', 'adun', 'state assembly', 'dun', 'ag', 'agong', 'sultan', 'istana',
-  '国会', '首相', '安华', '内阁', '部长', '政府', '团结政府', '选举', '州选', '补选', '法案',
-  '沙巴', '砂拉越', '反贪会', '巫统', '行动党', '公正党', '伊党', '国盟', '希盟', '国阵', '土团党',
-  '津贴', '财政预算', '改革', '议员', '上议院', '下议院',
-];
-
 function stripHtml(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   return raw
@@ -202,48 +218,6 @@ function stripHtml(raw: unknown): string {
 
 function makeId(seed: string): string {
   return 'pm_' + crypto.createHash('sha256').update(seed).digest('hex').slice(0, 18);
-}
-
-function isBlockedHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host) return true;
-  if (
-    host === 'localhost' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host.endsWith('.localhost')
-  ) {
-    return true;
-  }
-  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4Match) {
-    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-  }
-  if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) {
-    return true;
-  }
-  return false;
-}
-
-function safeUrl(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
-    if (parsed.username || parsed.password) return '';
-    if (isBlockedHost(parsed.hostname)) return '';
-    return parsed.href.slice(0, 600);
-  } catch {
-    return '';
-  }
 }
 
 const LIKELY_PAYWALL_DOMAINS = [
@@ -272,19 +246,6 @@ function toIsoDate(raw: unknown): string {
     }
   }
   return new Date().toISOString();
-}
-
-function extractTopicGuess(text: string): string[] {
-  const lower = text.toLowerCase();
-  const topics: string[] = [];
-  if (/parliament|parlimen|dewan|hansard|bill|ruu|国会|下议院|上议院|法案/.test(lower)) topics.push('Parliament');
-  if (/budget|belanjawan|subsid|ron95|tax|cukai|economy|ekonomi|ringgit|trade|tariff|津贴|预算|经济|税/.test(lower)) topics.push('Economy');
-  if (/election|prn|prk|pru|ge16|by-election|spr|ec |voter|undi|选举|州选|补选/.test(lower)) topics.push('Elections');
-  if (/sabah|sarawak|gps|grs|ma63|borneo|state|dun|adun|沙巴|砂拉越/.test(lower)) topics.push('Federal–State');
-  if (/macc|sprm|court|mahkamah|reform|reformasi|governance|corruption|rasuah|integrity|反贪|改革|司法/.test(lower)) topics.push('Governance');
-  if (/asean|china|us |foreign|diplom|trade|singapore|thailand|外交|东盟/.test(lower)) topics.push('Foreign Affairs');
-  if (topics.length === 0) topics.push('Politics');
-  return topics.slice(0, 3);
 }
 
 function extractJsonBlock(text: string): string {
@@ -322,15 +283,6 @@ function collectCitations(interaction: { steps?: Array<Record<string, unknown>> 
     }
   }
   return Array.from(map.entries()).map(([url, title]) => ({ url, title }));
-}
-
-function isPoliticallyRelevant(title: string, summary: string, query: string): boolean {
-  const combined = `${title} ${summary}`.toLowerCase();
-  if (query.trim()) {
-    const tokens = query.toLowerCase().split(/\s+/).filter((t) => t.length >= 2);
-    if (tokens.some((t) => combined.includes(t))) return true;
-  }
-  return POLITICAL_KEYWORDS.some((kw) => combined.includes(kw));
 }
 
 async function fetchRssFeed(
@@ -440,7 +392,8 @@ async function runGroundedSearch(opts: {
   dateStart: string;
   dateEnd: string;
 }): Promise<{ items: NewsItem[]; milestones: TimelineMilestone[]; status: ChannelStatus }> {
-  if (!process.env.GEMINI_API_KEY || Date.now() < geminiCooldownUntil) {
+  const blocked = geminiUnavailable();
+  if (blocked) {
     return {
       items: [],
       milestones: [],
@@ -451,15 +404,13 @@ async function runGroundedSearch(opts: {
         language: opts.languageHint,
         ok: false,
         count: 0,
-        error: !process.env.GEMINI_API_KEY
-          ? 'GEMINI_API_KEY is not configured on the server.'
-          : 'Search quota temporarily cooling down — live RSS feeds remain active.',
+        error: `${blocked.error} Live RSS feeds remain active.`,
       },
     };
   }
 
   try {
-    const interaction = await ai.interactions.create({
+    const interaction = await callGemini({
       model: 'gemini-helium',
       input: opts.prompt,
       system_instruction:
@@ -471,7 +422,9 @@ async function runGroundedSearch(opts: {
     });
 
     const rawText = interaction.output_text ?? '';
-    const citations = collectCitations(interaction as unknown as { steps?: Array<Record<string, unknown>> });
+    const citations = await resolveCitations(
+      collectCitations(interaction as unknown as { steps?: Array<Record<string, unknown>> })
+    );
 
     let parsed: { items?: Array<Record<string, unknown>>; milestones?: Array<Record<string, unknown>> } = {};
     try {
@@ -482,6 +435,7 @@ async function runGroundedSearch(opts: {
 
     const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
     const items: NewsItem[] = [];
+    let unsourced = 0;
 
     for (let i = 0; i < rawItems.length; i += 1) {
       const r = rawItems[i];
@@ -490,14 +444,12 @@ async function runGroundedSearch(opts: {
       const titleEn = typeof r.titleEn === 'string' && r.titleEn.trim() ? r.titleEn.trim() : titleOriginal;
       if (!titleOriginal) continue;
 
-      let url = safeUrl(r.url);
-      if (!url && citations[i]?.url) {
-        url = citations[i].url;
+      // Only keep items whose link is a page the search actually returned.
+      const url = matchCitedUrl(r.url, citations);
+      if (!url) {
+        unsourced += 1;
+        continue;
       }
-      if (!url && citations[0]?.url) {
-        url = citations[0].url;
-      }
-      if (!url) continue;
 
       const lang: NewsLanguage =
         r.language === 'BM' || r.language === 'ZH' || r.language === 'EN'
@@ -591,6 +543,10 @@ async function runGroundedSearch(opts: {
       }
     }
 
+    if (unsourced > 0) {
+      console.warn(`${opts.channelName}: dropped ${unsourced} of ${rawItems.length} items without a matching source.`);
+    }
+
     return {
       items,
       milestones,
@@ -599,8 +555,12 @@ async function runGroundedSearch(opts: {
         method: 'web_search',
         sourceGroup: opts.sourceGroup,
         language: opts.languageHint,
-        ok: true,
+        ok: items.length > 0 || unsourced === 0,
         count: items.length,
+        error:
+          items.length === 0 && unsourced > 0
+            ? `${unsourced} result(s) dropped: links did not match a search source.`
+            : undefined,
       },
     };
   } catch (err) {
@@ -638,7 +598,7 @@ async function enrichNonEnglishRss(items: NewsItem[]): Promise<NewsItem[]> {
   >();
 
   // Tier 1: Gemini batch translation (skipped immediately if quota cooling down)
-  if (process.env.GEMINI_API_KEY && Date.now() >= geminiCooldownUntil) {
+  if (!geminiUnavailable()) {
     try {
       const compact = targets.map((t) => ({
         id: t.id,
@@ -646,7 +606,7 @@ async function enrichNonEnglishRss(items: NewsItem[]): Promise<NewsItem[]> {
         desc: (t.summary || '').slice(0, 260),
       }));
 
-      const interaction = await ai.interactions.create({
+      const interaction = await callGemini({
         model: 'gemini-helium',
         input: `Translate these Chinese-language Malaysian political news headlines and descriptions into BOTH clear, neutral English (titleEn, summaryEn) AND natural formal Bahasa Malaysia (titleBm, summaryBm). Also list up to 4 political entities. Return strictly valid JSON inside a \`\`\`json code block as an array: [{"id":string,"titleEn":string,"titleBm":string,"summaryEn":string,"summaryBm":string,"entities":string[]}].\n\nInput:\n${JSON.stringify(compact)}`,
         store: false,
@@ -849,11 +809,18 @@ function buildMilestones(items: NewsItem[], seedMilestones: TimelineMilestone[])
 async function createServer() {
   const app = express();
   app.disable('x-powered-by');
+  // Express shows stack traces in error pages unless its env is production.
+  app.set('env', isProduction ? 'production' : 'development');
+  app.set('trust proxy', trustedProxyHops());
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
+  // Limits are per visitor per 10 minutes. One scrub makes up to five Gemini calls.
+  app.use('/api/scrub', visitorLimit(10));
+  app.use(['/api/summarize', '/api/digest', '/api/parliament'], visitorLimit(20));
+  app.use(['/api/article', '/api/translate'], visitorLimit(60));
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -1004,8 +971,9 @@ async function createServer() {
   });
 
   app.post('/api/summarize', async (req: Request, res: Response) => {
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    const blocked = geminiUnavailable();
+    if (blocked) {
+      res.status(blocked.status).json({ error: blocked.error });
       return;
     }
 
@@ -1036,7 +1004,7 @@ async function createServer() {
         ? 'NOTE: The original URL may be behind a publisher paywall. Do NOT bypass or fabricate paywalled text. Instead, use Google Search to corroborate the same event using open-access Malaysian reporting (e.g. Bernama, Free Malaysia Today, Astro Awani, Sinar Harian, Malay Mail, Parliament Hansard) and list them in openSources.'
         : 'Also find open-access corroborating coverage in openSources if helpful.';
 
-      const interaction = await ai.interactions.create({
+      const interaction = await callGemini({
         model: 'gemini-helium',
         input: `Provide a neutral, factual civic briefing on this Malaysian political development. Read the source URL only if publicly accessible and corroborate key stakeholder positions via search. ${outputLangInstruction} ${paywallInstruction} Also note any notable public discussion from social media (X, Reddit r/malaysia, Threads) strictly inside socialContext tagged as unverified.\n\nHeadline: ${title}\nExisting summary: ${summary}\nURL: ${url || 'N/A'}\n\nReturn strictly valid JSON in a \`\`\`json code block:\n{"headline":string,"keyTakeaways":string[],"stakeholders":[{"actor":string,"position":string}],"policyContext":string,"watchNext":string[],"paywallNote":string|null,"openSources":[{"title":string,"outlet":string,"url":string}],"socialContext":[{"platform":string,"summary":string,"url":string|null}]}`,
         system_instruction:
@@ -1183,14 +1151,14 @@ async function createServer() {
         return;
       }
 
-      if (process.env.GEMINI_API_KEY && Date.now() >= geminiCooldownUntil) {
+      if (!geminiUnavailable()) {
         try {
           const langNote =
             targetLang === 'BM'
               ? 'Write the headline and every bullet strictly in clear, neutral Bahasa Malaysia.'
               : 'Write the headline and every bullet strictly in clear, neutral English.';
 
-          const interaction = await ai.interactions.create({
+          const interaction = await callGemini({
             model: 'gemini-helium',
             input: `Synthesize these Malaysian political news items into a crisp, neutral executive bullet-point digest (5 to 7 bullets maximum). ${langNote} Attribute each bullet to its source outlet and set unverified=true if it draws from an unverified social media item. Do not invent facts.\n\nItems:\n${JSON.stringify(normalized)}\n\nReturn strictly valid JSON in a \`\`\`json code block:\n{"headline":string,"bullets":[{"text":string,"outlet":string,"url":string,"unverified":boolean}]}`,
             system_instruction:
@@ -1313,9 +1281,7 @@ async function createServer() {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 8000);
         try {
-          const response = await fetch(currentUrl, {
-            method: 'GET',
-            redirect: 'manual',
+          const response = await fetchPublic(currentUrl, {
             signal: controller.signal,
             headers: {
               'User-Agent': 'PantauMY-CivicReader/1.0 (+https://pantaumy.local)',
@@ -1473,8 +1439,9 @@ async function createServer() {
 
   app.post('/api/parliament', async (req: Request, res: Response) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
-        res.status(500).json({ error: 'Server Gemini API key is not configured.' });
+      const blocked = geminiUnavailable();
+      if (blocked) {
+        res.status(blocked.status).json({ error: blocked.error });
         return;
       }
       const asOfDate =
@@ -1482,7 +1449,7 @@ async function createServer() {
           ? (req.body as { asOfDate: string }).asOfDate.slice(0, 20)
           : '2026-12-28';
 
-      const interaction = await ai.interactions.create({
+      const interaction = await callGemini({
         model: 'gemini-helium',
         input: `Check the latest publicly reported seat composition and political realignments in Malaysia's 15th Parliament (Dewan Rakyat, 222 seats) as of today, noting any developments since ${asOfDate}. Include Government, Confidence & Supply, Opposition, and Vacant seat counts if reported, and list up to 4 concise, neutral, attributed developments.\n\nReturn strictly valid JSON in a \`\`\`json code block:\n{"summary":string,"reportedCounts":{"government":number|null,"confidenceAndSupply":number|null,"opposition":number|null,"vacant":number|null},"latestDevelopments":[{"date":string,"note":string}]}`,
         system_instruction:
@@ -1536,6 +1503,7 @@ async function createServer() {
         citations: citations.slice(0, 6),
       });
     } catch (err) {
+      markGeminiQuotaHit(err);
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Unable to check Parliament updates right now.',
       });
